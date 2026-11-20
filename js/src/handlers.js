@@ -313,7 +313,7 @@ function registerUser(taskDetails) {
                 spotfixStorage.setItem('spotfix_session_id', response.sessionId);
                 spotfixStorage.setItem('spotfix_user_id', response.userId);
                 setSpotfixEmail(response.email);
-                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts));
+                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts || []));
                 spotfixIndexedDB.init();
                 spotfixStorage.setItem('spotfix_widget_is_closed', '0');
                 wsSpotfix.connect();
@@ -321,12 +321,6 @@ function registerUser(taskDetails) {
                 userUpdate(projectToken, accountId);
                 return response;
             } else if (response.operationStatus === 'SUCCESS' && response.operationMessage && response.operationMessage.length > 0) {
-                if (response.operationMessage == 'Waiting for email confirmation') {
-                    response.operationMessage = 'Waiting for an email confirmation. Please check your Inbox.';
-                	if (document.getElementById('doboard_task_widget-error_message').innerText === 'Waiting for an email confirmation. Please check your Inbox.') {
-                        response.operationMessage = 'Incorrect email address. Please confirm your email to create the spot.';
-                    }
-                }
                 if (typeof showMessageCallback === 'function') {
                     showMessageCallback(response.operationMessage, 'notice');
                 }
