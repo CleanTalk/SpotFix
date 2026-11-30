@@ -2428,7 +2428,9 @@ class CleanTalkWidgetDoboard {
     async submitTask(taskDetails) {
         if (!spotfixStorage.getItem('spotfix_session_id')) {
             await registerUser(taskDetails)(this.registrationShowMessage);
-            if ( taskDetails.userPassword ) {
+            // Registration v2 may already issue a session. Log in only if it did not:
+            // the hidden password field can be autofilled by the browser with an unrelated password.
+            if ( taskDetails.userPassword && ! spotfixStorage.getItem('spotfix_session_id') ) {
                 await loginUser(taskDetails)(this.registrationShowMessage);
                 checkLogInOutButtonsVisible();
             }
