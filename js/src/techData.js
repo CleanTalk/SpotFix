@@ -1,0 +1,477 @@
+const SPOTFIX_TECH_MAX_ITEMS = 20;
+const SPOTFIX_TECH_MAX_MESSAGE_LENGTH = 200;
+const SPOTFIX_TECH_IP_TIMEOUT = 3000;
+const SPOTFIX_TECH_IP_URL = 'https://api.ipify.org?format=json';
+
+const SPOTFIX_TECH_IGNORED_HOSTS = [
+    'doboard.com', 'ipify.org', 'fonts.googleapis.com', 'fonts.gstatic.com',
+    'google-analytics.com', 'analytics.google.com', 'googletagmanager.com', 'googleadservices.com',
+    'doubleclick.net', 'googlesyndication.com', 'google.com/ads', 'adservice.google',
+    'facebook.net', 'facebook.com/tr', 'connect.facebook', 'mc.yandex', 'yandex.ru/metrika', 'an.yandex',
+    'hotjar.com', 'clarity.ms', 'segment.io', 'segment.com', 'mixpanel.com', 'amplitude.com',
+    'tiktok.com', 'snapchat.com', 'linkedin.com/px', 'ads.linkedin', 'bing.com', 'criteo',
+    'taboola', 'outbrain', 'adnxs.com', 'amazon-adsystem.com', 'pinterest.com', 'twitter.com/i/adsct',
+];
+
+const spotfixTechErrors = {
+    js: new Map(),
+    resources: new Map(),
+};
+
+const spotfixTechOwnActivity = [];
+
+async function spotfixTechRunIgnored(callback) {
+    const range = {start: performance.now(), end: Infinity};
+    spotfixTechOwnActivity.push(range);
+    try {
+        return await callback();
+    } finally {
+        range.end = performance.now();
+    }
+}
+
+function spotfixTechIsOwnActivity(time) {
+    return spotfixTechOwnActivity.some((range) => time >= range.start && time <= range.end);
+}
+
+function spotfixTechSanitizeMessage(message) {
+    let text = String(message || '')
+        .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+        .replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]+\b/g, '[token]')
+        .replace(/\d+(\.\d+)?/g, '#')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (text.length > SPOTFIX_TECH_MAX_MESSAGE_LENGTH) {
+        text = text.slice(0, SPOTFIX_TECH_MAX_MESSAGE_LENGTH - 1) + '…';
+    }
+    return text;
+}
+
+function spotfixTechSanitizeUrl(url, withHost = true) {
+    let parsed;
+    try {
+        parsed = new URL(url, window.location.href);
+    } catch (e) {
+        return '';
+    }
+    const path = parsed.pathname.split('/').map((segment) => {
+        if (/^\d+$/.test(segment) ||
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment) ||
+            /^[0-9a-f]{16,}$/i.test(segment) ||
+            (/^[A-Za-z0-9_-]{20,}$/.test(segment) && /\d/.test(segment)) ||
+            segment.includes('@')) {
+            return ':id';
+        }
+        return segment;
+    }).join('/');
+    return withHost ? parsed.host + path : path;
+}
+
+function spotfixTechFileName(url) {
+    const path = spotfixTechSanitizeUrl(url, false);
+    if (path && path === spotfixTechSanitizeUrl(window.location.href, false)) {
+        return 'inline script';
+    }
+    return path.split('/').filter(Boolean).pop() || 'inline script';
+}
+
+function spotfixTechIsIgnoredUrl(url) {
+    const lower = String(url || '').toLowerCase();
+    return !lower || lower.startsWith('data:') || lower.startsWith('blob:') ||
+        SPOTFIX_TECH_IGNORED_HOSTS.some((host) => lower.includes(host));
+}
+
+function spotfixTechRemember(map, key, item) {
+    const existing = map.get(key);
+    if (existing) {
+        existing.count++;
+        existing.time = Date.now();
+        return;
+    }
+    if (map.size >= SPOTFIX_TECH_MAX_ITEMS) return;
+    map.set(key, {...item, count: 1, time: Date.now()});
+}
+
+function spotfixTechRecordJsError(type, message, source, line) {
+    const cleanMessage = spotfixTechSanitizeMessage(message);
+    const file = source ? spotfixTechFileName(source) : '';
+    const key = [type, cleanMessage, file, line].join('|');
+    spotfixTechRemember(spotfixTechErrors.js, key, {type, message: cleanMessage, file, line});
+}
+
+function spotfixTechInstallListeners() {
+    if (window.spotfixTechListenersInstalled) return;
+    window.spotfixTechListenersInstalled = true;
+
+    window.addEventListener('error', (event) => {
+        try {
+            const target = event.target;
+            if (target && target !== window && target.nodeType === 1) {
+                const rawUrl = target.getAttribute('src') || target.getAttribute('href');
+                if (!rawUrl || !target.isConnected ||
+                    (target.closest && target.closest('[class*="doboard_task_widget"], [id^="spotfix"]'))) {
+                    return;
+                }
+                const url = target.currentSrc || target.src || target.href;
+                if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(performance.now())) return;
+                const cleanUrl = spotfixTechSanitizeUrl(url);
+                spotfixTechRemember(spotfixTechErrors.resources, 'GET ' + cleanUrl, {
+                    method: 'GET', url: cleanUrl, status: 'failed to load',
+                });
+                return;
+            }
+            const error = event.error;
+            spotfixTechRecordJsError(
+                (error && error.name) || 'Error',
+                (error && error.message) || event.message,
+                event.filename,
+                event.lineno,
+            );
+        } catch (e) {}
+    }, true);
+
+    window.addEventListener('unhandledrejection', (event) => {
+        try {
+            const reason = event.reason;
+            const isError = reason instanceof Error;
+            spotfixTechRecordJsError(
+                isError ? reason.name : 'UnhandledRejection',
+                isError ? reason.message : (typeof reason === 'string' ? reason : 'Promise rejected'),
+                '',
+                '',
+            );
+        } catch (e) {}
+    });
+}
+
+spotfixTechInstallListeners();
+
+function spotfixTechGetHttpErrors() {
+    const result = new Map();
+    let entries = [];
+    try {
+        entries = performance.getEntriesByType('resource');
+    } catch (e) {
+        return [];
+    }
+    entries.forEach((entry) => {
+        const status = entry.responseStatus;
+        if (!status || status < 400 || spotfixTechIsIgnoredUrl(entry.name) ||
+            spotfixTechIsOwnActivity(entry.startTime)) {
+            return;
+        }
+        const url = spotfixTechSanitizeUrl(entry.name);
+        const key = status + ' ' + url;
+        const existing = result.get(key);
+        const time = performance.timeOrigin + entry.responseEnd;
+        if (existing) {
+            existing.count++;
+            existing.time = Math.max(existing.time, time);
+        } else if (result.size < SPOTFIX_TECH_MAX_ITEMS) {
+            const method = ['fetch', 'xmlhttprequest', 'beacon'].includes(entry.initiatorType) ? '' : 'GET';
+            result.set(key, {method, url, status, duration: Math.round(entry.duration), count: 1, time});
+        }
+    });
+    return [...result.values()];
+}
+
+async function spotfixTechGetClientHints() {
+    try {
+        if (!navigator.userAgentData || !navigator.userAgentData.getHighEntropyValues) return null;
+        return await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion']);
+    } catch (e) {
+        return null;
+    }
+}
+
+function spotfixTechGetBrowser(ua, hints) {
+    const rules = [
+        ['Edge', /Edg(?:e|A|iOS)?\/([\d.]+)/],
+        ['Opera', /(?:OPR|Opera)\/([\d.]+)/],
+        ['Samsung Internet', /SamsungBrowser\/([\d.]+)/],
+        ['Yandex Browser', /YaBrowser\/([\d.]+)/],
+        ['Firefox', /(?:Firefox|FxiOS)\/([\d.]+)/],
+        ['Chrome', /(?:Chrome|CriOS)\/([\d.]+)/],
+        ['Safari', /Version\/([\d.]+).*Safari/],
+    ];
+    let name = '';
+    let version = '';
+    for (const [ruleName, regexp] of rules) {
+        const match = ua.match(regexp);
+        if (match) {
+            name = ruleName;
+            version = match[1];
+            break;
+        }
+    }
+
+    const brands = hints && Array.isArray(hints.fullVersionList) ? hints.fullVersionList : [];
+    const hintNames = {
+        'Google Chrome': 'Chrome',
+        'Microsoft Edge': 'Edge',
+        'Opera': 'Opera',
+        'YaBrowser': 'Yandex Browser',
+        'Yandex': 'Yandex Browser',
+        'Samsung Internet': 'Samsung Internet',
+        'Brave': 'Brave',
+        'Vivaldi': 'Vivaldi',
+    };
+    const brand = brands.find((item) => hintNames[item.brand] === name) ||
+        brands.find((item) => hintNames[item.brand]) ||
+        brands.find((item) => item.brand === 'Chromium');
+    if (brand && brand.version) {
+        name = hintNames[brand.brand] || brand.brand;
+        version = brand.version;
+    }
+    return name && version ? name + ' ' + version : name;
+}
+
+function spotfixTechGetOs(ua, hints) {
+    const platformVersion = hints && hints.platformVersion ? String(hints.platformVersion) : '';
+    const major = parseInt(platformVersion, 10);
+    let match;
+    if ((match = ua.match(/(?:iPhone|iPad|iPod).*? OS ([\d_]+)/))) return 'iOS ' + match[1].replace(/_/g, '.');
+    if (/Android/.test(ua)) {
+        if (platformVersion) return 'Android ' + platformVersion;
+        match = ua.match(/Android ([\d.]+)/);
+        return match ? 'Android ' + match[1] : 'Android';
+    }
+    if (/Windows NT 10/.test(ua)) {
+        if (major >= 13) return 'Windows 11';
+        if (major > 0) return 'Windows 10';
+        return 'Windows 10 or 11 (this browser does not report which)';
+    }
+    if ((match = ua.match(/Windows NT ([\d.]+)/))) {
+        const versions = {'6.3': '8.1', '6.2': '8', '6.1': '7'};
+        return 'Windows ' + (versions[match[1]] || 'NT ' + match[1]);
+    }
+    if (/Mac OS X/.test(ua)) {
+        if (navigator.maxTouchPoints > 1) return 'iPadOS';
+        if (platformVersion) return 'macOS ' + platformVersion;
+        return 'macOS (this browser does not report the version)';
+    }
+    if (/CrOS/.test(ua)) return 'ChromeOS';
+    if (/Linux/.test(ua)) return 'Linux';
+    return '';
+}
+
+function spotfixTechGetZoom(device) {
+    if (device !== 'desktop' || !navigator.userAgentData) return 0;
+    const dpr = window.devicePixelRatio || 1;
+    const osScales = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5];
+    const zoomLevels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+    const monitors = [
+        [1024, 768], [1280, 720], [1280, 800], [1280, 1024], [1360, 768], [1366, 768], [1440, 900],
+        [1536, 864], [1600, 900], [1600, 1200], [1680, 1050], [1920, 1080], [1920, 1200], [2048, 1152],
+        [2160, 1440], [2256, 1504], [2560, 1080], [2560, 1440], [2560, 1600], [2736, 1824], [2880, 1800],
+        [2880, 1920], [3000, 2000], [3024, 1964], [3072, 1920], [3200, 1800], [3200, 2000], [3440, 1440],
+        [3456, 2234], [3840, 1600], [3840, 2160], [3840, 2400], [5120, 1440], [5120, 2160], [5120, 2880],
+        [6016, 3384], [7680, 4320],
+    ];
+    const isMonitor = (width, height) => monitors.some(([w, h]) =>
+        (Math.abs(w - width) <= 2 && Math.abs(h - height) <= 2) ||
+        (Math.abs(h - width) <= 2 && Math.abs(w - height) <= 2));
+    const found = [];
+    osScales.forEach((osScale) => {
+        if (!isMonitor(screen.width * osScale, screen.height * osScale)) return;
+        const zoom = dpr / osScale * 100;
+        const level = zoomLevels.find((item) => Math.abs(item - zoom) <= 1);
+        if (level && !found.includes(level)) found.push(level);
+    });
+    if (!found.length) return 0;
+    return found.sort((a, b) => Math.abs(a - 100) - Math.abs(b - 100))[0];
+}
+
+function spotfixTechGetDeviceType(ua) {
+    if (/iPad|Tablet/i.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua)) ||
+        (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
+        return 'tablet';
+    }
+    if (/Mobi|iPhone|iPod|Android/i.test(ua)) return 'phone';
+    return 'desktop';
+}
+
+function spotfixTechGetCms() {
+    const generator = document.querySelector('meta[name="generator" i]')?.content;
+    if (generator) return generator.trim().slice(0, 60);
+    if (window.wp || document.querySelector('link[href*="/wp-content/"], script[src*="/wp-includes/"]')) {
+        return 'WordPress';
+    }
+    if (window.Shopify) return 'Shopify';
+    if (window.Drupal) return 'Drupal';
+    if (window.Joomla) return 'Joomla';
+    if (window.BX) return '1C-Bitrix';
+    if (window.Wix || document.querySelector('meta[name="wix-dynamic-custom-elements"]')) return 'Wix';
+    if (window.Squarespace) return 'Squarespace';
+    if (window.Webflow) return 'Webflow';
+    if (window.Tilda || document.querySelector('script[src*="tildacdn"]')) return 'Tilda';
+    return '';
+}
+
+async function spotfixTechGetEnvironment() {
+    const ua = navigator.userAgent || '';
+    const hints = await spotfixTechGetClientHints();
+    const device = spotfixTechGetDeviceType(ua);
+    const dpr = Math.round((window.devicePixelRatio || 1) * 1000) / 1000;
+    const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+    const scroll = scrollable > 0 ? Math.min(100, Math.round(window.scrollY / scrollable * 100)) : 0;
+    let timeZone = '';
+    try {
+        timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (e) {}
+    let orientation = '';
+    if (screen.orientation && screen.orientation.type) {
+        orientation = screen.orientation.type.startsWith('portrait') ? 'portrait' : 'landscape';
+    } else {
+        orientation = window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape';
+    }
+    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    return {
+        browser: spotfixTechGetBrowser(ua, hints),
+        os: spotfixTechGetOs(ua, hints),
+        device: device,
+        viewport: window.innerWidth + '×' + window.innerHeight,
+        screen: screen.width + '×' + screen.height,
+        dpr: dpr,
+        zoom: spotfixTechGetZoom(device),
+        orientation: orientation,
+        theme: dark ? 'dark' : 'light',
+        language: navigator.language || '',
+        timeZone: timeZone,
+        page: window.location.host + window.location.pathname,
+        scroll: scroll,
+        cms: spotfixTechGetCms(),
+        widgetVersion: spotfixStorage.getItem('spotfix_app_version') || SPOTFIX_VERSION,
+    };
+}
+
+async function spotfixTechGetIp() {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), SPOTFIX_TECH_IP_TIMEOUT) : null;
+    try {
+        const response = await fetch(SPOTFIX_TECH_IP_URL, {
+            signal: controller ? controller.signal : undefined,
+            credentials: 'omit',
+            cache: 'no-store',
+        });
+        if (!response.ok) return '';
+        const data = await response.json();
+        const ip = String(data && data.ip || '');
+        return /^[0-9a-fA-F.:]{3,45}$/.test(ip) ? ip : '';
+    } catch (e) {
+        return '';
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+async function spotfixCollectTechData(options) {
+    if (!options || (!options.device && !options.jsErrors && !options.networkErrors)) return null;
+    const now = Date.now();
+    const data = {collectedAt: now};
+    if (options.device) {
+        const [environment, ip] = await Promise.all([spotfixTechGetEnvironment(), spotfixTechGetIp()]);
+        data.environment = environment;
+        data.environment.ip = ip;
+    }
+    if (options.jsErrors) {
+        data.jsErrors = [...spotfixTechErrors.js.values()].map((item) => ({...item}));
+    }
+    if (options.networkErrors) {
+        const httpErrors = spotfixTechGetHttpErrors();
+        const httpErrorUrls = new Set(httpErrors.map((item) => item.url));
+        const failedResources = [...spotfixTechErrors.resources.values()]
+            .filter((item) => !httpErrorUrls.has(item.url))
+            .map((item) => ({...item}));
+        data.networkErrors = [...httpErrors, ...failedResources]
+            .sort((a, b) => b.time - a.time)
+            .slice(0, SPOTFIX_TECH_MAX_ITEMS);
+    }
+    return data;
+}
+
+function spotfixTechEscape(value) {
+    return String(value === undefined || value === null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function spotfixTechAgo(time, now) {
+    const seconds = Math.max(0, Math.round((now - time) / 1000));
+    if (seconds < 60) return seconds + ' s before sending';
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return minutes + ' min before sending';
+    return Math.round(minutes / 60) + ' h before sending';
+}
+
+const SPOTFIX_TECH_TITLE_STYLE = 'font-weight: 600;';
+const SPOTFIX_TECH_MONO_STYLE = 'font-family: Consolas, Menlo, Monaco, \'Courier New\', monospace; font-size: 13px;';
+
+function spotfixFormatTechData(data) {
+    if (!data) return '';
+    const now = data.collectedAt || Date.now();
+    const esc = spotfixTechEscape;
+    const title = (text) => `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(text)}</span>`;
+    const section = (heading, lines) => `<span style="${SPOTFIX_TECH_MONO_STYLE}">` +
+        `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(heading)}</span><br>${lines.map(esc).join('<br>')}</span>`;
+    const sections = [];
+
+    if (data.environment) {
+        const env = data.environment;
+        const fields = [
+            ['Browser', env.browser],
+            ['OS', env.os],
+            ['Device', env.device],
+            ['Window', env.viewport],
+            ['Screen', env.screen],
+            ['Pixel ratio', env.dpr],
+            ['Zoom', env.zoom ? env.zoom + '%' : ''],
+            ['Orientation', env.orientation],
+            ['Theme', env.theme],
+            ['Browser language', env.language],
+            ['Time zone', env.timeZone],
+            ['Page', env.page],
+            ['Scroll', env.scroll + '%'],
+            ['CMS', env.cms],
+            ['Widget version', env.widgetVersion],
+            ['IP', env.ip],
+        ];
+        const lines = fields.filter(([, value]) => value !== '' && value !== undefined && value !== null)
+            .map(([label, value]) => `${label}: ${value}`);
+        sections.push(section('Device and environment', lines));
+    }
+
+    if (data.jsErrors) {
+        const lines = [];
+        data.jsErrors.forEach((item, index) => {
+            if (index) lines.push('');
+            lines.push(`Type: ${item.type}`);
+            lines.push(`Message: ${item.message || '(empty)'}`);
+            if (item.file) lines.push(`File: ${item.file}${item.line ? ':' + item.line : ''}`);
+            lines.push(`Count: ${item.count}`);
+            lines.push(`Last seen: ${spotfixTechAgo(item.time, now)}`);
+        });
+        if (!lines.length) lines.push('None captured on this page');
+        sections.push(section('JS errors', lines));
+    }
+
+    if (data.networkErrors) {
+        const lines = [];
+        data.networkErrors.forEach((item, index) => {
+            if (index) lines.push('');
+            lines.push(`Request: ${item.method ? item.method + ' ' : ''}${item.url}`);
+            lines.push(`Status: ${item.status}`);
+            if (item.duration) lines.push(`Duration: ${item.duration} ms`);
+            lines.push(`Count: ${item.count}`);
+            lines.push(`Last seen: ${spotfixTechAgo(item.time, now)}`);
+        });
+        if (!lines.length) lines.push('None captured on this page');
+        sections.push(section('Network errors', lines));
+    }
+
+    if (!sections.length) return '';
+    return title('Technical data') + '<br><br>' + sections.join('<br><br>');
+}

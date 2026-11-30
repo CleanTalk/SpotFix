@@ -291,6 +291,11 @@ class CleanTalkWidgetDoboard {
                 submitButton.disabled = true;
                 submitButton.innerText = ksesFilter('Creating spot...');
 
+                const techDataPromise = spotfixCollectTechData(this.getTechDataOptions()).catch((techErr) => {
+                    console.error('SpotFix: Failed to collect technical data:', techErr);
+                    return null;
+                });
+
                 try {
                     const taskMetaData = {
                         ...(this.selectedData || {}),
@@ -307,6 +312,7 @@ class CleanTalkWidgetDoboard {
                         has_files: this.fileUploader.hasFiles(),
                         task_type: this.new_task_type,
                         taskMeta: JSON.stringify(taskMetaData),
+                        techDataHtml: spotfixFormatTechData(await techDataPromise),
                     };
 
                     if ( userEmail ) {
@@ -391,6 +397,58 @@ class CleanTalkWidgetDoboard {
                 }
             });
         }
+    }
+
+    getTechDataOptions() {
+        const isChecked = (id) => !!document.getElementById(id)?.checked;
+        if (!isChecked('doboard_task_widget-tech_data-enabled')) {
+            return {device: false, jsErrors: false, networkErrors: false};
+        }
+        return {
+            device: isChecked('doboard_task_widget-tech_data-device'),
+            jsErrors: isChecked('doboard_task_widget-tech_data-js_errors'),
+            networkErrors: isChecked('doboard_task_widget-tech_data-network_errors'),
+        };
+    }
+
+    bindTechDataEvents() {
+        const container = document.getElementById('doboard_task_widget-tech_data');
+        const chevron = document.getElementById('doboard_task_widget-tech_data-chevron');
+        const enabled = document.getElementById('doboard_task_widget-tech_data-enabled');
+        if (!container || !chevron || !enabled) {
+            return;
+        }
+        const subOptions = container.querySelectorAll('.doboard_task_widget-tech_data-sub');
+
+        enabled.checked = true;
+        subOptions.forEach((checkbox) => {
+            checkbox.checked = true;
+            checkbox.disabled = false;
+        });
+        container.classList.remove('expanded');
+        chevron.title = 'Choose technical data';
+        chevron.tabIndex = 0;
+        chevron.setAttribute('role', 'button');
+        chevron.setAttribute('aria-expanded', 'false');
+
+        const toggle = () => {
+            const expanded = !container.classList.contains('expanded');
+            container.classList.toggle('expanded', expanded);
+            chevron.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        };
+        chevron.addEventListener('click', toggle);
+        chevron.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggle();
+            }
+        });
+
+        enabled.addEventListener('change', () => {
+            subOptions.forEach((checkbox) => {
+                checkbox.disabled = !enabled.checked;
+            });
+        });
     }
 
     getCreateTaskDescription(fallback) {
@@ -1010,6 +1068,7 @@ class CleanTalkWidgetDoboard {
                 }
                 // bind creation events
                 this.bindCreateTaskEvents(this);
+                this.bindTechDataEvents();
                 this.bindShowLoginFormEvents();
 
                 this.fileUploader = new FileUploader(this?.escapeHtml);
@@ -2434,8 +2493,6 @@ class CleanTalkWidgetDoboard {
     async submitTask(taskDetails) {
         if (!spotfixStorage.getItem('spotfix_session_id')) {
             await registerUser(taskDetails)(this.registrationShowMessage);
-            // Registration v2 may already issue a session. Log in only if it did not:
-            // the hidden password field can be autofilled by the browser with an unrelated password.
             if ( taskDetails.userPassword && ! spotfixStorage.getItem('spotfix_session_id') ) {
                 await loginUser(taskDetails)(this.registrationShowMessage);
                 checkLogInOutButtonsVisible();

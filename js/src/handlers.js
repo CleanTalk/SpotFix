@@ -152,11 +152,13 @@ async function handleCreateTask(sessionId, taskDetails) {
         projectToken: taskDetails.projectToken,
         accountId: taskDetails.accountId,
     };
+    const techData = taskDetails.techDataHtml ? '<br><br>' + taskDetails.techDataHtml : '';
+    const initialCommentText = taskDetails.taskDescription + techData + sign;
 
     let lastCommentError = null;
     for (let attempt = 1; attempt <= SPOTFIX_INITIAL_COMMENT_ATTEMPTS; attempt++) {
         try {
-            result.initialComment = await addTaskComment(commentParams, result.taskId, taskDetails.taskDescription + sign);
+            result.initialComment = await addTaskComment(commentParams, result.taskId, initialCommentText);
             if (result.initialComment) {
                 spotFixTaskWithoutComment = null;
                 return result;

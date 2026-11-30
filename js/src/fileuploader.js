@@ -437,6 +437,10 @@ class FileUploader {
      }
 
     async makeScreenshot(showError = true) {
+        return spotfixTechRunIgnored(() => this.renderScreenshot(showError));
+    }
+
+    async renderScreenshot(showError = true) {
         if (!this.files || !Array.isArray(this.files) || this.files.length >= this.maxFiles) {
             console.log('SpotFix: File count limit reached.');
             return;

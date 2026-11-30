@@ -2209,3 +2209,111 @@ input:checked + .slider:before {
     left: auto !important;
     box-sizing: border-box !important;
 }
+
+.doboard_task_widget-tech_data {
+    margin: 8px 0 4px;
+    color: #40484F;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.doboard_task_widget-tech_data-main {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.doboard_task_widget-tech_data-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    color: #40484F;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+    cursor: pointer;
+    user-select: none;
+}
+
+.doboard_task_widget-tech_data-option input[type="checkbox"] {
+    -webkit-appearance: checkbox;
+    appearance: auto;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    flex-shrink: 0;
+    accent-color: #22A475;
+    cursor: pointer;
+}
+
+.doboard_task_widget-tech_data-option input[type="checkbox"]:disabled,
+.doboard_task_widget-tech_data-option input[type="checkbox"]:disabled + span {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.doboard_task_widget-tech_data-chevron,
+.doboard_task_widget-tech_data-chevron:hover,
+.doboard_task_widget-tech_data-chevron:focus,
+.doboard_task_widget-tech_data-chevron:active {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    cursor: pointer;
+}
+
+.doboard_task_widget-tech_data-chevron {
+    transition: transform 0.15s ease;
+}
+
+.doboard_task_widget-tech_data-chevron:hover {
+    transform: scale(1.15);
+}
+
+.doboard_task_widget-tech_data-chevron:hover::before {
+    border-color: #000000;
+}
+
+.doboard_task_widget-tech_data-chevron:focus-visible {
+    outline: 2px solid #22A475;
+    outline-offset: 1px;
+}
+
+.doboard_task_widget-tech_data-chevron::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    border-right: 1.5px solid #40484F;
+    border-bottom: 1.5px solid #40484F;
+    transform: rotate(45deg);
+    transition: transform 0.2s ease, margin 0.2s ease;
+}
+
+.doboard_task_widget-tech_data.expanded .doboard_task_widget-tech_data-chevron::before {
+    margin-top: 3px;
+    transform: rotate(-135deg);
+}
+
+.doboard_task_widget-tech_data-options {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 0 0 24px;
+}
+
+.doboard_task_widget-tech_data.expanded .doboard_task_widget-tech_data-options {
+    display: flex;
+}
