@@ -3,20 +3,30 @@ const SPOTFIX_TECH_MAX_MESSAGE_LENGTH = 200;
 const SPOTFIX_TECH_IP_TIMEOUT = 3000;
 const SPOTFIX_TECH_IP_URL = 'https://api.ipify.org?format=json';
 
+// The widget itself, analytics and ads. A host matches itself and its subdomains.
 const SPOTFIX_TECH_IGNORED_HOSTS = [
     'doboard.com', 'ipify.org', 'fonts.googleapis.com', 'fonts.gstatic.com',
     'google-analytics.com', 'analytics.google.com', 'googletagmanager.com', 'googleadservices.com',
-    'doubleclick.net', 'googlesyndication.com', 'google.com/ads', 'adservice.google',
-    'facebook.net', 'facebook.com/tr', 'connect.facebook', 'mc.yandex', 'yandex.ru/metrika', 'an.yandex',
-    'hotjar.com', 'clarity.ms', 'segment.io', 'segment.com', 'mixpanel.com', 'amplitude.com',
-    'tiktok.com', 'snapchat.com', 'linkedin.com/px', 'ads.linkedin', 'bing.com', 'criteo',
-    'taboola', 'outbrain', 'adnxs.com', 'amazon-adsystem.com', 'pinterest.com', 'twitter.com/i/adsct',
+    'doubleclick.net', 'googlesyndication.com', 'facebook.net', 'hotjar.com', 'clarity.ms',
+    'segment.io', 'segment.com', 'mixpanel.com', 'amplitude.com', 'tiktok.com', 'snapchat.com',
+    'ads.linkedin.com', 'bing.com', 'criteo.com', 'criteo.net', 'taboola.com', 'outbrain.com',
+    'adnxs.com', 'amazon-adsystem.com', 'pinterest.com',
 ];
+// Hosts on any top-level domain (adservice.google.com, mc.yandex.ru, ...).
+const SPOTFIX_TECH_IGNORED_HOST_PREFIXES = ['adservice.google.', 'mc.yandex.', 'an.yandex.'];
+// Only these paths are ignored on these hosts.
+const SPOTFIX_TECH_IGNORED_PATHS = [
+    ['google.com', '/ads'], ['facebook.com', '/tr'], ['yandex.ru', '/metrika'],
+    ['linkedin.com', '/px'], ['twitter.com', '/i/adsct'],
+];
+// How long a finished screenshot range is kept: Resource Timing entries are delivered asynchronously.
+const SPOTFIX_TECH_OWN_ACTIVITY_GRACE = 10000;
 
 const spotfixTechErrors = {
     js: new Map(),
     resources: new Map(),
     requests: new Map(),
+    http: new Map(),
 };
 
 const spotfixTechOwnActivity = [];
@@ -30,7 +40,8 @@ function spotfixTechGetLoadedUrls() {
 }
 
 /**
- * Runs widget work that re-requests page resources (screenshot rendering).
+ * Runs widget work that re-requests page resources (screenshot rendering) and must settle
+ * only when that work has really finished, not when the UI gave up waiting for it.
  * Only requests to URLs the page had already loaded before the work started are attributed to it,
  * so new host-page failures that happen at the same time are still reported.
  */
@@ -41,6 +52,10 @@ async function spotfixTechRunIgnored(callback) {
         return await callback();
     } finally {
         range.end = performance.now();
+        setTimeout(() => {
+            const index = spotfixTechOwnActivity.indexOf(range);
+            if (index !== -1) spotfixTechOwnActivity.splice(index, 1);
+        }, SPOTFIX_TECH_OWN_ACTIVITY_GRACE);
     }
 }
 
@@ -112,20 +127,32 @@ function spotfixTechFileName(url) {
 }
 
 function spotfixTechIsIgnoredUrl(url) {
-    const lower = String(url || '').toLowerCase();
-    return !lower || lower.startsWith('data:') || lower.startsWith('blob:') ||
-        SPOTFIX_TECH_IGNORED_HOSTS.some((host) => lower.includes(host));
+    let parsed;
+    try {
+        parsed = new URL(String(url || ''), window.location.href);
+    } catch (e) {
+        return true;
+    }
+    if (!/^(https?|wss?):$/.test(parsed.protocol)) return true;
+    const hostname = parsed.hostname.toLowerCase();
+    const isHost = (host) => hostname === host || hostname.endsWith('.' + host);
+    const isPath = (path) => parsed.pathname === path || parsed.pathname.startsWith(path + '/');
+    return SPOTFIX_TECH_IGNORED_HOSTS.some(isHost) ||
+        SPOTFIX_TECH_IGNORED_HOST_PREFIXES.some((prefix) => hostname.startsWith(prefix) ||
+            hostname.includes('.' + prefix)) ||
+        SPOTFIX_TECH_IGNORED_PATHS.some(([host, path]) => isHost(host) && isPath(path));
 }
 
-function spotfixTechRemember(map, key, item) {
+function spotfixTechRemember(map, key, item, time = Date.now()) {
     const existing = map.get(key);
     if (existing) {
         existing.count++;
-        existing.time = Date.now();
+        existing.time = Math.max(existing.time, time);
+        if (item.duration) existing.duration = item.duration;
         return;
     }
     if (map.size >= SPOTFIX_TECH_MAX_ITEMS) return;
-    map.set(key, {...item, count: 1, time: Date.now()});
+    map.set(key, {...item, count: 1, time});
 }
 
 function spotfixTechRecordJsError(type, message, source, line) {
@@ -181,42 +208,61 @@ function spotfixTechInstallListeners() {
 
     spotfixTechWrapFetch();
     spotfixTechWrapXhr();
+    spotfixTechObserveResources();
 }
 
-function spotfixTechRecordRequestFailure(method, rawUrl, status) {
+// Set when fetch/XHR are wrapped: from then on their HTTP errors are recorded by the wrappers.
+let spotfixTechWrappedAt = Infinity;
+
+/**
+ * Records a failed fetch/XHR request.
+ * @param {string} method
+ * @param {string} rawUrl
+ * @param {number|string} status HTTP status, or a description when there was no response
+ * @param {number} startTime performance.now() when the request was sent
+ */
+function spotfixTechRecordRequestFailure(method, rawUrl, status, startTime) {
     try {
         let url = String(rawUrl || '');
         try {
             url = new URL(url, window.location.href).href;
         } catch (e) {}
-        if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(performance.now(), url)) {
+        if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(startTime, url)) {
             return;
         }
         const cleanMethod = String(method || 'GET').toUpperCase();
         const cleanUrl = spotfixTechSanitizeUrl(url);
-        spotfixTechRemember(spotfixTechErrors.requests, cleanMethod + ' ' + cleanUrl + ' ' + status, {
-            method: cleanMethod, url: cleanUrl, status,
+        const map = typeof status === 'number' ? spotfixTechErrors.http : spotfixTechErrors.requests;
+        spotfixTechRemember(map, cleanMethod + ' ' + cleanUrl + ' ' + status, {
+            method: cleanMethod, url: cleanUrl, status, duration: Math.round(performance.now() - startTime),
         });
     } catch (e) {}
 }
 
-// Requests that fail without an HTTP response (network/CORS errors, timeouts) have no status
-// in Resource Timing, so they are caught at the fetch/XHR level. Aborted requests are not errors.
+// HTTP errors of fetch/XHR and requests that fail without a response (network/CORS errors, timeouts)
+// are recorded here when they happen. Aborted requests are not errors.
 function spotfixTechWrapFetch() {
     if (typeof window.fetch !== 'function') return;
     const originalFetch = window.fetch;
+    spotfixTechWrappedAt = performance.now();
     window.fetch = function(input, init) {
         let method = 'GET';
         let url = '';
+        const startTime = performance.now();
         try {
             const isRequest = typeof Request !== 'undefined' && input instanceof Request;
             url = isRequest ? input.url : String(input);
             method = (init && init.method) || (isRequest ? input.method : 'GET');
         } catch (e) {}
-        // The error is re-thrown, so the page gets exactly the same result as without the wrapper.
-        return originalFetch.apply(this, arguments).catch((error) => {
+        // The response and the error are passed through untouched, so the page gets exactly the same result.
+        return originalFetch.apply(this, arguments).then((response) => {
+            if (response && response.status >= 400) {
+                spotfixTechRecordRequestFailure(method, url, response.status, startTime);
+            }
+            return response;
+        }, (error) => {
             if (!error || error.name !== 'AbortError') {
-                spotfixTechRecordRequestFailure(method, url, 'network error (no response)');
+                spotfixTechRecordRequestFailure(method, url, 'network error (no response)', startTime);
             }
             throw error;
         });
@@ -237,12 +283,18 @@ function spotfixTechWrapXhr() {
     proto.send = function() {
         try {
             const xhr = this;
+            if (xhr.spotfixTechRequest) xhr.spotfixTechRequest.startTime = performance.now();
             if (!xhr.spotfixTechListening) {
                 xhr.spotfixTechListening = true;
                 const report = (status) => {
                     const request = xhr.spotfixTechRequest;
-                    if (request) spotfixTechRecordRequestFailure(request.method, request.url, status);
+                    if (request) {
+                        spotfixTechRecordRequestFailure(request.method, request.url, status, request.startTime);
+                    }
                 };
+                xhr.addEventListener('load', () => {
+                    if (xhr.status >= 400) report(xhr.status);
+                });
                 xhr.addEventListener('error', () => report('network error (no response)'));
                 xhr.addEventListener('timeout', () => report('timeout'));
             }
@@ -251,36 +303,34 @@ function spotfixTechWrapXhr() {
     };
 }
 
-spotfixTechInstallListeners();
-
-function spotfixTechGetHttpErrors() {
-    const result = new Map();
-    let entries = [];
+// HTTP errors of other resources (images, scripts, styles, beacons) and of fetch/XHR requests sent
+// before the wrappers were installed. Entries are recorded as they arrive (including the ones
+// already buffered), so a full Resource Timing buffer later does not hide new errors.
+function spotfixTechObserveResources() {
+    if (typeof PerformanceObserver === 'undefined') return;
+    const isWrapped = (entry) => ['fetch', 'xmlhttprequest'].includes(entry.initiatorType) &&
+        entry.startTime >= spotfixTechWrappedAt;
     try {
-        entries = performance.getEntriesByType('resource');
-    } catch (e) {
-        return [];
-    }
-    entries.forEach((entry) => {
-        const status = entry.responseStatus;
-        if (!status || status < 400 || spotfixTechIsIgnoredUrl(entry.name) ||
-            spotfixTechIsOwnActivity(entry.startTime, entry.name)) {
-            return;
-        }
-        const url = spotfixTechSanitizeUrl(entry.name);
-        const key = status + ' ' + url;
-        const existing = result.get(key);
-        const time = performance.timeOrigin + entry.responseEnd;
-        if (existing) {
-            existing.count++;
-            existing.time = Math.max(existing.time, time);
-        } else if (result.size < SPOTFIX_TECH_MAX_ITEMS) {
-            const method = ['fetch', 'xmlhttprequest', 'beacon'].includes(entry.initiatorType) ? '' : 'GET';
-            result.set(key, {method, url, status, duration: Math.round(entry.duration), count: 1, time});
-        }
-    });
-    return [...result.values()];
+        new PerformanceObserver((list) => {
+            list.getEntries().forEach((entry) => {
+                try {
+                    const status = entry.responseStatus;
+                    if (!status || status < 400 || isWrapped(entry) || spotfixTechIsIgnoredUrl(entry.name) ||
+                        spotfixTechIsOwnActivity(entry.startTime, entry.name)) {
+                        return;
+                    }
+                    const url = spotfixTechSanitizeUrl(entry.name);
+                    const method = ['fetch', 'xmlhttprequest', 'beacon'].includes(entry.initiatorType) ? '' : 'GET';
+                    spotfixTechRemember(spotfixTechErrors.http, method + ' ' + url + ' ' + status, {
+                        method, url, status, duration: Math.round(entry.duration),
+                    }, performance.timeOrigin + entry.responseEnd);
+                } catch (e) {}
+            });
+        }).observe({type: 'resource', buffered: true});
+    } catch (e) {}
 }
+
+spotfixTechInstallListeners();
 
 async function spotfixTechGetClientHints() {
     try {
@@ -486,7 +536,7 @@ async function spotfixCollectTechData(options) {
         data.jsErrors = [...spotfixTechErrors.js.values()].map((item) => ({...item}));
     }
     if (options.networkErrors) {
-        const httpErrors = spotfixTechGetHttpErrors();
+        const httpErrors = [...spotfixTechErrors.http.values()].map((item) => ({...item}));
         const httpErrorUrls = new Set(httpErrors.map((item) => item.url));
         const failedResources = [...spotfixTechErrors.resources.values()]
             .filter((item) => !httpErrorUrls.has(item.url))
