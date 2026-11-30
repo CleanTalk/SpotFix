@@ -16,12 +16,26 @@ const SPOTFIX_TECH_IGNORED_HOSTS = [
 const spotfixTechErrors = {
     js: new Map(),
     resources: new Map(),
+    requests: new Map(),
 };
 
 const spotfixTechOwnActivity = [];
 
+function spotfixTechGetLoadedUrls() {
+    try {
+        return new Set(performance.getEntriesByType('resource').map((entry) => entry.name));
+    } catch (e) {
+        return new Set();
+    }
+}
+
+/**
+ * Runs widget work that re-requests page resources (screenshot rendering).
+ * Only requests to URLs the page had already loaded before the work started are attributed to it,
+ * so new host-page failures that happen at the same time are still reported.
+ */
 async function spotfixTechRunIgnored(callback) {
-    const range = {start: performance.now(), end: Infinity};
+    const range = {start: performance.now(), end: Infinity, urls: spotfixTechGetLoadedUrls()};
     spotfixTechOwnActivity.push(range);
     try {
         return await callback();
@@ -30,17 +44,35 @@ async function spotfixTechRunIgnored(callback) {
     }
 }
 
-function spotfixTechIsOwnActivity(time) {
-    return spotfixTechOwnActivity.some((range) => time >= range.start && time <= range.end);
+function spotfixTechIsOwnActivity(time, url) {
+    return spotfixTechOwnActivity.some((range) => time >= range.start && time <= range.end && range.urls.has(url));
+}
+
+const SPOTFIX_TECH_URL_REGEXP = /\b(?:https?|wss?|ftp|file):\/\/[^\s'"<>()]+/gi;
+
+function spotfixTechSanitizeMessagePart(text) {
+    return text
+        // Relative paths keep the path only, without query string and fragment.
+        .replace(/(\/[^\s?#'"<>()]*)[?#][^\s'"<>()]*/g, '$1')
+        .replace(/[\w.+-]+(?:@|%40)[\w-]+(\.[\w-]+)+/gi, '[email]')
+        .replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]+\b/g, '[token]')
+        .replace(/\d+(\.\d+)?/g, '#');
 }
 
 function spotfixTechSanitizeMessage(message) {
-    let text = String(message || '')
-        .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
-        .replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]+\b/g, '[token]')
-        .replace(/\d+(\.\d+)?/g, '#')
-        .replace(/\s+/g, ' ')
-        .trim();
+    const source = String(message || '');
+    let text = '';
+    let lastIndex = 0;
+    // URLs are sanitized like recorded resource URLs (no query string and fragment, ids masked).
+    source.replace(SPOTFIX_TECH_URL_REGEXP, (match, offset) => {
+        const url = match.replace(/[.,;:!]+$/, '');
+        text += spotfixTechSanitizeMessagePart(source.slice(lastIndex, offset));
+        text += spotfixTechSanitizeUrl(url) || '[url]';
+        lastIndex = offset + url.length;
+        return match;
+    });
+    text += spotfixTechSanitizeMessagePart(source.slice(lastIndex));
+    text = text.replace(/\s+/g, ' ').trim();
     if (text.length > SPOTFIX_TECH_MAX_MESSAGE_LENGTH) {
         text = text.slice(0, SPOTFIX_TECH_MAX_MESSAGE_LENGTH - 1) + '…';
     }
@@ -55,11 +87,15 @@ function spotfixTechSanitizeUrl(url, withHost = true) {
         return '';
     }
     const path = parsed.pathname.split('/').map((segment) => {
-        if (/^\d+$/.test(segment) ||
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment) ||
-            /^[0-9a-f]{16,}$/i.test(segment) ||
-            (/^[A-Za-z0-9_-]{20,}$/.test(segment) && /\d/.test(segment)) ||
-            segment.includes('@')) {
+        let decoded = segment;
+        try {
+            decoded = decodeURIComponent(segment);
+        } catch (e) {}
+        if (/^\d+$/.test(decoded) ||
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded) ||
+            /^[0-9a-f]{16,}$/i.test(decoded) ||
+            (/^[A-Za-z0-9_-]{20,}$/.test(decoded) && /\d/.test(decoded)) ||
+            decoded.includes('@') || /%40/i.test(segment)) {
             return ':id';
         }
         return segment;
@@ -113,7 +149,7 @@ function spotfixTechInstallListeners() {
                     return;
                 }
                 const url = target.currentSrc || target.src || target.href;
-                if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(performance.now())) return;
+                if (spotfixTechIsIgnoredUrl(url)) return;
                 const cleanUrl = spotfixTechSanitizeUrl(url);
                 spotfixTechRemember(spotfixTechErrors.resources, 'GET ' + cleanUrl, {
                     method: 'GET', url: cleanUrl, status: 'failed to load',
@@ -142,6 +178,77 @@ function spotfixTechInstallListeners() {
             );
         } catch (e) {}
     });
+
+    spotfixTechWrapFetch();
+    spotfixTechWrapXhr();
+}
+
+function spotfixTechRecordRequestFailure(method, rawUrl, status) {
+    try {
+        let url = String(rawUrl || '');
+        try {
+            url = new URL(url, window.location.href).href;
+        } catch (e) {}
+        if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(performance.now(), url)) {
+            return;
+        }
+        const cleanMethod = String(method || 'GET').toUpperCase();
+        const cleanUrl = spotfixTechSanitizeUrl(url);
+        spotfixTechRemember(spotfixTechErrors.requests, cleanMethod + ' ' + cleanUrl + ' ' + status, {
+            method: cleanMethod, url: cleanUrl, status,
+        });
+    } catch (e) {}
+}
+
+// Requests that fail without an HTTP response (network/CORS errors, timeouts) have no status
+// in Resource Timing, so they are caught at the fetch/XHR level. Aborted requests are not errors.
+function spotfixTechWrapFetch() {
+    if (typeof window.fetch !== 'function') return;
+    const originalFetch = window.fetch;
+    window.fetch = function(input, init) {
+        let method = 'GET';
+        let url = '';
+        try {
+            const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+            url = isRequest ? input.url : String(input);
+            method = (init && init.method) || (isRequest ? input.method : 'GET');
+        } catch (e) {}
+        // The error is re-thrown, so the page gets exactly the same result as without the wrapper.
+        return originalFetch.apply(this, arguments).catch((error) => {
+            if (!error || error.name !== 'AbortError') {
+                spotfixTechRecordRequestFailure(method, url, 'network error (no response)');
+            }
+            throw error;
+        });
+    };
+}
+
+function spotfixTechWrapXhr() {
+    if (typeof XMLHttpRequest === 'undefined') return;
+    const proto = XMLHttpRequest.prototype;
+    const originalOpen = proto.open;
+    const originalSend = proto.send;
+    proto.open = function(method, url) {
+        try {
+            this.spotfixTechRequest = {method, url: String(url)};
+        } catch (e) {}
+        return originalOpen.apply(this, arguments);
+    };
+    proto.send = function() {
+        try {
+            const xhr = this;
+            if (!xhr.spotfixTechListening) {
+                xhr.spotfixTechListening = true;
+                const report = (status) => {
+                    const request = xhr.spotfixTechRequest;
+                    if (request) spotfixTechRecordRequestFailure(request.method, request.url, status);
+                };
+                xhr.addEventListener('error', () => report('network error (no response)'));
+                xhr.addEventListener('timeout', () => report('timeout'));
+            }
+        } catch (e) {}
+        return originalSend.apply(this, arguments);
+    };
 }
 
 spotfixTechInstallListeners();
@@ -157,7 +264,7 @@ function spotfixTechGetHttpErrors() {
     entries.forEach((entry) => {
         const status = entry.responseStatus;
         if (!status || status < 400 || spotfixTechIsIgnoredUrl(entry.name) ||
-            spotfixTechIsOwnActivity(entry.startTime)) {
+            spotfixTechIsOwnActivity(entry.startTime, entry.name)) {
             return;
         }
         const url = spotfixTechSanitizeUrl(entry.name);
@@ -278,8 +385,8 @@ function spotfixTechGetZoom(device) {
         const level = zoomLevels.find((item) => Math.abs(item - zoom) <= 1);
         if (level && !found.includes(level)) found.push(level);
     });
-    if (!found.length) return 0;
-    return found.sort((a, b) => Math.abs(a - 100) - Math.abs(b - 100))[0];
+    // Several candidates mean browser zoom cannot be told apart from OS scaling, so it is not reported.
+    return found.length === 1 ? found[0] : 0;
 }
 
 function spotfixTechGetDeviceType(ua) {
@@ -384,7 +491,8 @@ async function spotfixCollectTechData(options) {
         const failedResources = [...spotfixTechErrors.resources.values()]
             .filter((item) => !httpErrorUrls.has(item.url))
             .map((item) => ({...item}));
-        data.networkErrors = [...httpErrors, ...failedResources]
+        const failedRequests = [...spotfixTechErrors.requests.values()].map((item) => ({...item}));
+        data.networkErrors = [...httpErrors, ...failedRequests, ...failedResources]
             .sort((a, b) => b.time - a.time)
             .slice(0, SPOTFIX_TECH_MAX_ITEMS);
     }

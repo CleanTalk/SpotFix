@@ -330,7 +330,8 @@ class CleanTalkWidgetDoboard {
                     // Save pending task in LS
                     spotfixStorage.setItem('spotfix_pending_task', JSON.stringify({
                         ...taskMetaData,
-                        description: taskDescription
+                        description: taskDescription,
+                        techDataHtml: taskDetails.techDataHtml,
                     }));
 
                     let submitTaskResult;
@@ -382,6 +383,7 @@ class CleanTalkWidgetDoboard {
                     this.selectedData = {};
                     this.selectedText = '';
                     this.descriptionText = '';
+                    this.techDataState = null;
                     spotfixStorage.removeItem('spotfix-title-ls');
                     spotfixStorage.removeItem('spotfix-description-ls');
                     await this.createWidgetElement('all_issues');
@@ -420,10 +422,17 @@ class CleanTalkWidgetDoboard {
         }
         const subOptions = container.querySelectorAll('.doboard_task_widget-tech_data-sub');
 
-        enabled.checked = true;
+        // The form is rebuilt (e.g. after signing in), so the reporter's choices for the current draft
+        // are kept on the widget instance and restored instead of being reset to the defaults.
+        const state = this.techDataState || {enabled: true, options: {}};
+        this.techDataState = state;
+        enabled.checked = state.enabled;
         subOptions.forEach((checkbox) => {
-            checkbox.checked = true;
-            checkbox.disabled = false;
+            checkbox.checked = state.options[checkbox.id] !== false;
+            checkbox.disabled = !state.enabled;
+            checkbox.addEventListener('change', () => {
+                state.options[checkbox.id] = checkbox.checked;
+            });
         });
         container.classList.remove('expanded');
         chevron.title = 'Choose technical data';
@@ -445,6 +454,7 @@ class CleanTalkWidgetDoboard {
         });
 
         enabled.addEventListener('change', () => {
+            state.enabled = enabled.checked;
             subOptions.forEach((checkbox) => {
                 checkbox.disabled = !enabled.checked;
             });

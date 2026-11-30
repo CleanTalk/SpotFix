@@ -15,8 +15,9 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
     if (!pendingTaskRaw) return null;
 
     let pendingTask;
+    let techDataHtml = '';
     try {
-        pendingTask = JSON.parse(pendingTaskRaw);
+        ({techDataHtml = '', ...pendingTask} = JSON.parse(pendingTaskRaw));
     } catch (error) {
         spotfixStorage.removeItem('spotfix_pending_task');
         return null;
@@ -32,6 +33,7 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
         projectId: params.projectId,
         accountId: params.accountId,
         taskMeta: JSON.stringify(pendingTask),
+        techDataHtml: techDataHtml,
     };
 
     // Create task
