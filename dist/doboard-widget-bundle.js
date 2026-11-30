@@ -9029,7 +9029,19 @@ function spotfixTechRemember(map, key, item, time = Date.now()) {
         if (item.duration) existing.duration = item.duration;
         return;
     }
-    if (map.size >= SPOTFIX_TECH_MAX_ITEMS) return;
+    if (map.size >= SPOTFIX_TECH_MAX_ITEMS) {
+        // Keep the most recent failures: drop the least recently seen one, unless the new one is even older.
+        let oldestKey = null;
+        let oldestTime = Infinity;
+        map.forEach((value, mapKey) => {
+            if (value.time < oldestTime) {
+                oldestTime = value.time;
+                oldestKey = mapKey;
+            }
+        });
+        if (time <= oldestTime) return;
+        map.delete(oldestKey);
+    }
     map.set(key, {...item, count: 1, time});
 }
 
@@ -9048,7 +9060,7 @@ function spotfixTechInstallListeners() {
         try {
             const target = event.target;
             if (target && target !== window && target.nodeType === 1) {
-                const rawUrl = target.getAttribute('src') || target.getAttribute('href');
+                const rawUrl = target.getAttribute('src') || target.getAttribute('href') || target.currentSrc;
                 if (!rawUrl || !target.isConnected ||
                     (target.closest && target.closest('[class*="doboard_task_widget"], [id^="spotfix"]'))) {
                     return;
