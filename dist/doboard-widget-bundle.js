@@ -8892,13 +8892,14 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
 
     // Get pending task from LS
     const pendingTaskRaw = spotfixStorage.getItem('spotfix_pending_task');
-    if (!pendingTaskRaw) throw new Error('No pending task data');
+    if (!pendingTaskRaw) return null;
 
     let pendingTask;
     try {
         pendingTask = JSON.parse(pendingTaskRaw);
     } catch (error) {
-        throw new Error('Invalid pending task data');
+        spotfixStorage.removeItem('spotfix_pending_task');
+        return null;
     }
 
     // Form taskDetails for task creation
@@ -9667,9 +9668,13 @@ class CleanTalkWidgetDoboard {
                 // Confirm email and create task
                 const createdTask = await spotFixConfirmUserEmail(emailToken, {...this.params, task_type: this.new_task_type});
                 this.allTasksData = await getAllTasks(this.params, this.nonRequesting);
-                // Open task interface
-                this.currentActiveTaskId = createdTask.taskId;
-                type = 'concrete_issue';
+                if (createdTask?.taskId) {
+                    // Open task interface
+                    this.currentActiveTaskId = createdTask.taskId;
+                    type = 'concrete_issue';
+                } else if (type === 'wrap') {
+                    type = 'all_issues';
+                }
                 storageSetWidgetIsClosed(false);
                 // Clear email_confirmation_token from URL
                 urlParams.delete('email_confirmation_token');
@@ -9941,6 +9946,8 @@ class CleanTalkWidgetDoboard {
                         // @ToDo Do not know what to de here: throw an error or pass log message?
                         return;
                     }
+
+                    spotfixStorage.removeItem('spotfix_pending_task');
 
                     if ( submitTaskResult.isPublic !== undefined ) {
                         this.selectedData.isPublic = submitTaskResult.isPublic
