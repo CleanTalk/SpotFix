@@ -8878,6 +8878,8 @@ const SPOTFIX_WRAP_TASKS_TIMEOUT = 3000;
 
 const SPOTFIX_TECH_MAX_ITEMS = 20;
 const SPOTFIX_TECH_MAX_MESSAGE_LENGTH = 200;
+// Longer messages are cut before sanitizing, so the regular expressions stay fast on huge strings.
+const SPOTFIX_TECH_MAX_MESSAGE_INPUT = 1000;
 const SPOTFIX_TECH_IP_TIMEOUT = 3000;
 const SPOTFIX_TECH_IP_URL = 'https://api.ipify.org?format=json';
 
@@ -8899,6 +8901,9 @@ const SPOTFIX_TECH_IGNORED_PATHS = [
 ];
 // How long a finished screenshot range is kept: Resource Timing entries are delivered asynchronously.
 const SPOTFIX_TECH_OWN_ACTIVITY_GRACE = 10000;
+const SPOTFIX_TECH_SAME_FAILURE_DELAY = 1000;
+const SPOTFIX_TECH_SAME_FAILURE_WINDOW = 5000;
+const SPOTFIX_TECH_MAX_PENDING_REQUESTS = 200;
 
 const spotfixTechErrors = {
     js: new Map(),
@@ -8947,13 +8952,22 @@ function spotfixTechSanitizeMessagePart(text) {
     return text
         // Relative paths keep the path only, without query string and fragment.
         .replace(/(\/[^\s?#'"<>()]*)[?#][^\s'"<>()]*/g, '$1')
+        .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g, '[token]')
         .replace(/[\w.+-]+(?:@|%40)[\w-]+(\.[\w-]+)+/gi, '[email]')
         .replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]+\b/g, '[token]')
         .replace(/\d+(\.\d+)?/g, '#');
 }
 
 function spotfixTechSanitizeMessage(message) {
-    const source = String(message || '');
+    let source = String(message || '');
+    let truncated = false;
+    if (source.length > SPOTFIX_TECH_MAX_MESSAGE_INPUT) {
+        // Cut at a whitespace so that no credential is split into a short, unrecognizable piece.
+        const cut = source.slice(0, SPOTFIX_TECH_MAX_MESSAGE_INPUT).search(/\s\S*$/);
+        if (cut <= 0) return '(message is too long to include)';
+        source = source.slice(0, cut);
+        truncated = true;
+    }
     let text = '';
     let lastIndex = 0;
     // URLs are sanitized like recorded resource URLs (no query string and fragment, ids masked).
@@ -8966,16 +8980,21 @@ function spotfixTechSanitizeMessage(message) {
     });
     text += spotfixTechSanitizeMessagePart(source.slice(lastIndex));
     text = text.replace(/\s+/g, ' ').trim();
+    if (truncated) text += '…';
     if (text.length > SPOTFIX_TECH_MAX_MESSAGE_LENGTH) {
         text = text.slice(0, SPOTFIX_TECH_MAX_MESSAGE_LENGTH - 1) + '…';
     }
     return text;
 }
 
+function spotfixTechBaseUrl() {
+    return document.baseURI || window.location.href;
+}
+
 function spotfixTechSanitizeUrl(url, withHost = true) {
     let parsed;
     try {
-        parsed = new URL(url, window.location.href);
+        parsed = new URL(url, spotfixTechBaseUrl());
     } catch (e) {
         return '';
     }
@@ -8988,6 +9007,8 @@ function spotfixTechSanitizeUrl(url, withHost = true) {
             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded) ||
             /^[0-9a-f]{16,}$/i.test(decoded) ||
             (/^[A-Za-z0-9_-]{20,}$/.test(decoded) && /\d/.test(decoded)) ||
+            /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+/.test(decoded) ||
+            /^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(decoded) ||
             decoded.includes('@') || /%40/i.test(segment)) {
             return ':id';
         }
@@ -9007,7 +9028,7 @@ function spotfixTechFileName(url) {
 function spotfixTechIsIgnoredUrl(url) {
     let parsed;
     try {
-        parsed = new URL(String(url || ''), window.location.href);
+        parsed = new URL(String(url || ''), spotfixTechBaseUrl());
     } catch (e) {
         return true;
     }
@@ -9056,9 +9077,17 @@ function spotfixTechInstallListeners() {
                 const url = target.currentSrc || target.src || target.href;
                 if (spotfixTechIsIgnoredUrl(url)) return;
                 const cleanUrl = spotfixTechSanitizeUrl(url);
-                spotfixTechRemember(spotfixTechErrors.resources, 'GET ' + cleanUrl, {
-                    method: 'GET', url: cleanUrl, status: 'failed to load',
-                });
+                const failedAt = Date.now();
+                // The same failure may arrive as an HTTP error from Resource Timing a moment later;
+                // it is recorded only once, with the HTTP status.
+                setTimeout(() => {
+                    const hasHttpError = [...spotfixTechErrors.http.values()].some((item) =>
+                        item.url === cleanUrl && Math.abs(item.time - failedAt) <= SPOTFIX_TECH_SAME_FAILURE_WINDOW);
+                    if (hasHttpError) return;
+                    spotfixTechRemember(spotfixTechErrors.resources, 'GET ' + cleanUrl, {
+                        method: 'GET', url: cleanUrl, status: 'failed to load',
+                    }, failedAt);
+                }, SPOTFIX_TECH_SAME_FAILURE_DELAY);
                 return;
             }
             const error = event.error;
@@ -9089,8 +9118,40 @@ function spotfixTechInstallListeners() {
     spotfixTechObserveResources();
 }
 
-// Set when fetch/XHR are wrapped: from then on their HTTP errors are recorded by the wrappers.
-let spotfixTechWrappedAt = Infinity;
+// Requests seen by the fetch/XHR wrappers, by URL: their Resource Timing entries are skipped,
+// because the wrappers record their errors. Requests made through a fetch reference saved before
+// SpotFix loaded are not here, so their HTTP errors still come from Resource Timing.
+const spotfixTechPendingRequests = new Map();
+
+function spotfixTechNormalizeUrl(url) {
+    try {
+        const parsed = new URL(String(url || ''), spotfixTechBaseUrl());
+        parsed.hash = '';
+        return parsed.href;
+    } catch (e) {
+        return String(url || '');
+    }
+}
+
+function spotfixTechAddPendingRequest(url) {
+    const key = spotfixTechNormalizeUrl(url);
+    spotfixTechPendingRequests.set(key, (spotfixTechPendingRequests.get(key) || 0) + 1);
+    if (spotfixTechPendingRequests.size > SPOTFIX_TECH_MAX_PENDING_REQUESTS) {
+        spotfixTechPendingRequests.delete(spotfixTechPendingRequests.keys().next().value);
+    }
+}
+
+function spotfixTechTakePendingRequest(url) {
+    const key = spotfixTechNormalizeUrl(url);
+    const count = spotfixTechPendingRequests.get(key);
+    if (!count) return false;
+    if (count > 1) {
+        spotfixTechPendingRequests.set(key, count - 1);
+    } else {
+        spotfixTechPendingRequests.delete(key);
+    }
+    return true;
+}
 
 /**
  * Records a failed fetch/XHR request.
@@ -9103,7 +9164,7 @@ function spotfixTechRecordRequestFailure(method, rawUrl, status, startTime) {
     try {
         let url = String(rawUrl || '');
         try {
-            url = new URL(url, window.location.href).href;
+            url = new URL(url, spotfixTechBaseUrl()).href;
         } catch (e) {}
         if (spotfixTechIsIgnoredUrl(url) || spotfixTechIsOwnActivity(startTime, url)) {
             return;
@@ -9122,7 +9183,6 @@ function spotfixTechRecordRequestFailure(method, rawUrl, status, startTime) {
 function spotfixTechWrapFetch() {
     if (typeof window.fetch !== 'function') return;
     const originalFetch = window.fetch;
-    spotfixTechWrappedAt = performance.now();
     window.fetch = function(input, init) {
         let method = 'GET';
         let url = '';
@@ -9131,6 +9191,7 @@ function spotfixTechWrapFetch() {
             const isRequest = typeof Request !== 'undefined' && input instanceof Request;
             url = isRequest ? input.url : String(input);
             method = (init && init.method) || (isRequest ? input.method : 'GET');
+            spotfixTechAddPendingRequest(url);
         } catch (e) {}
         // The response and the error are passed through untouched, so the page gets exactly the same result.
         return originalFetch.apply(this, arguments).then((response) => {
@@ -9161,7 +9222,10 @@ function spotfixTechWrapXhr() {
     proto.send = function() {
         try {
             const xhr = this;
-            if (xhr.spotfixTechRequest) xhr.spotfixTechRequest.startTime = performance.now();
+            if (xhr.spotfixTechRequest) {
+                xhr.spotfixTechRequest.startTime = performance.now();
+                spotfixTechAddPendingRequest(xhr.spotfixTechRequest.url);
+            }
             if (!xhr.spotfixTechListening) {
                 xhr.spotfixTechListening = true;
                 const report = (status) => {
@@ -9181,19 +9245,19 @@ function spotfixTechWrapXhr() {
     };
 }
 
-// HTTP errors of other resources (images, scripts, styles, beacons) and of fetch/XHR requests sent
-// before the wrappers were installed. Entries are recorded as they arrive (including the ones
+// HTTP errors of other resources (images, scripts, styles, beacons) and of fetch/XHR requests
+// that did not go through the wrappers. Entries are recorded as they arrive (including the ones
 // already buffered), so a full Resource Timing buffer later does not hide new errors.
 function spotfixTechObserveResources() {
     if (typeof PerformanceObserver === 'undefined') return;
     const isWrapped = (entry) => ['fetch', 'xmlhttprequest'].includes(entry.initiatorType) &&
-        entry.startTime >= spotfixTechWrappedAt;
+        spotfixTechTakePendingRequest(entry.name);
     try {
         new PerformanceObserver((list) => {
             list.getEntries().forEach((entry) => {
                 try {
                     const status = entry.responseStatus;
-                    if (!status || status < 400 || isWrapped(entry) || spotfixTechIsIgnoredUrl(entry.name) ||
+                    if (isWrapped(entry) || !status || status < 400 || spotfixTechIsIgnoredUrl(entry.name) ||
                         spotfixTechIsOwnActivity(entry.startTime, entry.name)) {
                         return;
                     }
@@ -9415,10 +9479,7 @@ async function spotfixCollectTechData(options) {
     }
     if (options.networkErrors) {
         const httpErrors = [...spotfixTechErrors.http.values()].map((item) => ({...item}));
-        const httpErrorUrls = new Set(httpErrors.map((item) => item.url));
-        const failedResources = [...spotfixTechErrors.resources.values()]
-            .filter((item) => !httpErrorUrls.has(item.url))
-            .map((item) => ({...item}));
+        const failedResources = [...spotfixTechErrors.resources.values()].map((item) => ({...item}));
         const failedRequests = [...spotfixTechErrors.requests.values()].map((item) => ({...item}));
         data.networkErrors = [...httpErrors, ...failedRequests, ...failedResources]
             .sort((a, b) => b.time - a.time)
