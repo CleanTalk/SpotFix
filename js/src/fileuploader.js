@@ -1,3 +1,6 @@
+const SPOTFIX_NATIVE_SCREENSHOT_SETTLE_DELAY = 300;
+const SPOTFIX_SCREENSHOT_ERROR = 'Unable to take a screenshot due to the site\'s security settings (CORS).';
+
 /**
  * File uploader handler for managing file attachments with validation and upload capabilities
  */
@@ -396,47 +399,168 @@ class FileUploader {
         return results;
     }
 
-     /**
-     * Make a screenshot and add it as a file
-     * @returns {Promise<void>}
+    /**
+    * Make a screenshot and add it as a file
+    * @returns {Promise<void>}
+    */
+
+    showErrorNotification(message) {
+        const toast = document.createElement('div');
+        toast.textContent = message;
+
+        Object.assign(toast.style, {
+            position: 'fixed',
+            bottom: '30px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            backgroundColor: '#ff4d4f',
+            color: '#ffffff',
+            padding: '12px 24px',
+            borderRadius: '8px',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+            zIndex: '999999',
+            fontFamily: 'sans-serif',
+            fontSize: '14px',
+            transition: 'opacity 0.3s ease, bottom 0.3s ease',
+            opacity: '0',
+        });
+
+        document.body.appendChild(toast);
+
+        requestAnimationFrame(() => {
+            toast.style.opacity = '1';
+            toast.style.bottom = '40px';
+        });
+
+        setTimeout(() => {
+            toast.style.opacity = '0';
+            toast.style.bottom = '30px';
+            setTimeout(() => toast.remove(), 300);
+        }, 3000);
+    }
+
+    /**
+     * Whether the browser can take a real (pixel) screenshot via the Screen Capture API.
+     * Not available on mobile browsers and on non-secure (http) pages.
+     *
+     * @return {boolean}
      */
+    canCaptureNatively() {
+        return !!(window.isSecureContext && navigator.mediaDevices &&
+            typeof navigator.mediaDevices.getDisplayMedia === 'function');
+    }
 
-     showErrorNotification(message) {
-         const toast = document.createElement('div');
-         toast.textContent = message;
+    /**
+     * Takes a real screenshot of the current tab via getDisplayMedia.
+     * The browser asks the user to confirm which tab/window to capture.
+     * Must be called from a user gesture (click). Throws if the user cancels or capture is blocked.
+     *
+     * @return {Promise<Blob>} PNG image of the visible viewport without the widget
+     */
+    async captureNativeScreenshot() {
+        // Hide the widget before the stream starts, so it never gets into the frame.
+        const hidden = [];
+        document.querySelectorAll('.doboard_task_widget').forEach((el) => {
+            hidden.push([el, el.style.getPropertyValue('visibility'), el.style.getPropertyPriority('visibility')]);
+            el.style.setProperty('visibility', 'hidden', 'important');
+        });
 
-         Object.assign(toast.style, {
-             position: 'fixed',
-             bottom: '30px',
-             left: '50%',
-             transform: 'translateX(-50%)',
-             backgroundColor: '#ff4d4f',
-             color: '#ffffff',
-             padding: '12px 24px',
-             borderRadius: '8px',
-             boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-             zIndex: '999999',
-             fontFamily: 'sans-serif',
-             fontSize: '14px',
-             transition: 'opacity 0.3s ease, bottom 0.3s ease',
-             opacity: '0'
-         });
+        let stream = null;
+        const video = document.createElement('video');
+        try {
+            stream = await navigator.mediaDevices.getDisplayMedia({
+                video: {displaySurface: 'browser'},
+                audio: false,
+                preferCurrentTab: true, // Chrome/Edge: offer the current tab in the dialog
+                selfBrowserSurface: 'include',
+                surfaceSwitching: 'exclude',
+                monitorTypeSurfaces: 'exclude',
+            });
 
-         document.body.appendChild(toast);
+            video.muted = true;
+            video.playsInline = true;
+            video.srcObject = stream;
+            await video.play();
 
-         requestAnimationFrame(() => {
-             toast.style.opacity = '1';
-             toast.style.bottom = '40px';
-         });
+            // Let the page settle: the browser shows a "sharing this tab" bar, which may resize the viewport.
+            await new Promise((resolve) => setTimeout(resolve, SPOTFIX_NATIVE_SCREENSHOT_SETTLE_DELAY));
 
-         setTimeout(() => {
-             toast.style.opacity = '0';
-             toast.style.bottom = '30px';
-             setTimeout(() => toast.remove(), 300);
-         }, 3000);
-     }
+            if (!video.videoWidth || !video.videoHeight) {
+                throw new Error('Empty video frame');
+            }
 
-    async makeScreenshot(showError = true) {
+            const canvas = document.createElement('canvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+            if (!blob || blob.size < 100) {
+                throw new Error('Empty screenshot');
+            }
+            return blob;
+        } finally {
+            if (stream) {
+                stream.getTracks().forEach((track) => track.stop());
+            }
+            video.srcObject = null;
+            hidden.forEach(([el, value, priority]) => {
+                if (value) {
+                    el.style.setProperty('visibility', value, priority);
+                } else {
+                    el.style.removeProperty('visibility');
+                }
+            });
+        }
+    }
+
+    /**
+     * Takes a real screenshot via getDisplayMedia and attaches it.
+     * Used as a fallback when the usual screenshot failed after the user pressed the screenshot button.
+     * Failures are only logged: no notifications are shown.
+     */
+    async makeNativeScreenshot() {
+        // The browser opens its dialog only shortly after a user click. If the usual screenshot took too long,
+        // the click is "expired" and the dialog can not be opened.
+        if (navigator.userActivation && !navigator.userActivation.isActive) {
+            console.log('SpotFix: Native screenshot skipped: the user click has expired.');
+            return;
+        }
+        try {
+            const blob = await this.captureNativeScreenshot();
+            this.addScreenshotFile(blob);
+        } catch (error) {
+            // Cancelled by the user, blocked by the site, etc.
+            console.log('SpotFix: Native screenshot failed.', error?.name || error);
+        }
+    }
+
+    /**
+     * @param {Blob} blob - PNG image
+     */
+    addScreenshotFile(blob) {
+        if (!blob) {
+            return;
+        }
+        const now = new Date();
+        const fileName = `Screenshot_${now.getHours()}-${now.getMinutes()}_${now.getDate()}_` +
+            `${now.getMonth() + 1}_${now.getFullYear()}.png`;
+        const file = new File([blob], fileName, {type: 'image/png', lastModified: Date.now()});
+
+        if (typeof this.validateFile === 'function' && this.validateFile(file)) {
+            if (this.uploaderWrapper?.style) this.uploaderWrapper.style.display = 'block';
+            if (typeof this.clearError === 'function') this.clearError();
+            if (typeof this.addFile === 'function') this.addFile(file);
+        }
+    }
+
+    /**
+     * @param {boolean} showError - show a notification if the screenshot fails
+     * @param {boolean} tryNative - if the usual screenshot fails, take a real one via getDisplayMedia
+     *                              (the browser asks the user for permission). Only for the screenshot button:
+     *                              the automatic screenshot passes showError = false and uses the usual way only.
+     */
+    async makeScreenshot(showError = true, tryNative = showError) {
         if (!this.files || !Array.isArray(this.files) || this.files.length >= this.maxFiles) {
             console.log('SpotFix: File count limit reached.');
             return;
@@ -448,6 +572,7 @@ class FileUploader {
         }
 
         let blob = null;
+
         let bgColor = window.getComputedStyle(document.body).backgroundColor;
         if (bgColor === 'rgba(0, 0, 0, 0)' || bgColor === 'transparent') bgColor = '#ffffff';
 
@@ -481,27 +606,15 @@ class FileUploader {
                 }
 
             } catch (error) {
-                if (showError) {
-                    if (typeof this.showErrorNotification === 'function') {
-                        this.showErrorNotification('Unable to take a screenshot due to the site\'s security settings (CORS).');
-                    } else {
-                        alert('Unable to take a screenshot due to the site\'s security settings (CORS).');
-                    }
+                if (tryNative && this.canCaptureNatively()) {
+                    await this.makeNativeScreenshot();
+                } else if (showError) {
+                    this.showErrorNotification(SPOTFIX_SCREENSHOT_ERROR);
                 }
                 return;
             }
         }
 
-        if (blob) {
-            const now = new Date();
-            const fileName = `Screenshot_${now.getHours()}-${now.getMinutes()}_${now.getDate()}_${now.getMonth() + 1}_${now.getFullYear()}.png`;
-            const file = new File([blob], fileName, { type: 'image/png', lastModified: Date.now() });
-
-            if (typeof this.validateFile === 'function' && this.validateFile(file)) {
-                if (this.uploaderWrapper?.style) this.uploaderWrapper.style.display = 'block';
-                if (typeof this.clearError === 'function') this.clearError();
-                if (typeof this.addFile === 'function') this.addFile(file);
-            }
-        }
+        this.addScreenshotFile(blob);
     }
 }
