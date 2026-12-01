@@ -230,7 +230,86 @@ class FileUploader {
         const removeBtn = fileItem.querySelector('.doboard_task_widget__file-upload__remove-btn');
         removeBtn.addEventListener('click', () => this.removeFile(id));
 
+        if (this.isEditableImage(file)) {
+            this.addImageEditControls(fileItem, fileData);
+        }
+
         return fileItem;
+    }
+
+    /**
+     * @param {File} file
+     * @return {boolean}
+     */
+    isEditableImage(file) {
+        return typeof SpotFixImageEditor !== 'undefined' &&
+            ['image/png', 'image/jpeg', 'image/gif'].includes(file?.type);
+    }
+
+    /**
+     * Adds a thumbnail and an "Edit" button to an image in the file list.
+     *
+     * @param {HTMLElement} fileItem
+     * @param {{id: string, file: File}} fileData
+     */
+    addImageEditControls(fileItem, fileData) {
+        const {file, id} = fileData;
+        const openEditor = () => SpotFixImageEditor.open(file, (blob) => this.replaceFileWithImage(id, blob));
+
+        const thumbUrl = URL.createObjectURL(file);
+        const thumb = document.createElement('img');
+        thumb.className = 'doboard_task_widget__file-upload__thumb';
+        thumb.alt = '';
+        thumb.title = 'Edit image';
+        thumb.addEventListener('load', () => URL.revokeObjectURL(thumbUrl));
+        thumb.addEventListener('error', () => URL.revokeObjectURL(thumbUrl));
+        thumb.addEventListener('click', openEditor);
+        thumb.src = thumbUrl;
+
+        const info = fileItem.querySelector('.doboard_task_widget__file-upload__file_info');
+        if (info) {
+            info.insertBefore(thumb, info.firstChild);
+        }
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'doboard_task_widget__file-upload__edit-btn';
+        editBtn.title = 'Edit image';
+        editBtn.setAttribute('aria-label', 'Edit image');
+        editBtn.textContent = '✎';
+        editBtn.addEventListener('click', openEditor);
+
+        const removeBtn = fileItem.querySelector('.doboard_task_widget__file-upload__remove-btn');
+        fileItem.insertBefore(editBtn, removeBtn);
+    }
+
+    /**
+     * Replaces a file in the list with the edited image (PNG).
+     *
+     * @param {string} fileId
+     * @param {Blob} blob - edited PNG
+     */
+    replaceFileWithImage(fileId, blob) {
+        const index = this.files.findIndex((f) => f.id === fileId);
+        if (index === -1 || !blob) {
+            return;
+        }
+        const oldFile = this.files[index].file;
+        const name = String(oldFile.name).replace(/\.[^.]+$/, '') + '.png';
+        const newFile = new File([blob], name, {type: 'image/png', lastModified: Date.now()});
+
+        if (newFile.size > this.maxFileSize) {
+            this.showError(`File "${newFile.name}" is too large. Maximum size: ${this.formatFileSize(this.maxFileSize)}`);
+            return;
+        }
+        if (this.getTotalSize() - oldFile.size + newFile.size > this.maxTotalSize) {
+            this.showError(`Total files size exceeded. Maximum: ${this.formatFileSize(this.maxTotalSize)}`);
+            return;
+        }
+
+        this.files[index] = {id: fileId, file: newFile};
+        this.clearError();
+        this.renderFileList();
     }
 
     /**

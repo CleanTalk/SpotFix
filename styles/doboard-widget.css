@@ -2317,3 +2317,220 @@ input:checked + .slider:before {
 .doboard_task_widget-tech_data.expanded .doboard_task_widget-tech_data-options {
     display: flex;
 }
+
+/* Image editor: thumbnails and "Edit" button in the file list */
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file_info {
+    min-width: 0;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file_size {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.doboard_task_widget__file-upload__thumb {
+    width: 24px;
+    height: 24px;
+    margin-right: 8px;
+    flex-shrink: 0;
+    object-fit: cover;
+    border: 1px solid #bbc7d16b;
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+/* Explicit sizes and hover: the site's own "button" styles must not change these buttons */
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__edit-btn,
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__remove-btn {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border-radius: 3px;
+    font-size: 15px;
+    line-height: 1;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__edit-btn {
+    margin-right: 4px;
+    background: #ffffff;
+    color: #22a475;
+    border: 1px solid #22a475;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__edit-btn:hover,
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__edit-btn:focus {
+    background: #e9f6f1;
+    color: #22a475;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__remove-btn {
+    background: #22a475;
+    color: #ffffff;
+    border: none;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__remove-btn:hover,
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__remove-btn:focus {
+    background: #1d8f66;
+    color: #ffffff;
+}
+
+/* Image editor: full screen overlay */
+.spotfix-image-editor {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483000;
+    display: flex;
+    flex-direction: column;
+    background: rgba(17, 24, 39, 0.92);
+    font-family: 'SpotFix Inter', Inter, sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+    color: #ffffff;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+    box-sizing: border-box;
+}
+
+.spotfix-image-editor *,
+.spotfix-image-editor *::before,
+.spotfix-image-editor *::after {
+    box-sizing: border-box;
+}
+
+.spotfix-image-editor__toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 16px;
+    background: #1f2937;
+    border-bottom: 1px solid #374151;
+}
+
+.spotfix-image-editor__group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.spotfix-image-editor__actions {
+    margin-left: auto;
+}
+
+.spotfix-image-editor__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 34px;
+    margin: 0;
+    padding: 0 10px;
+    background: transparent;
+    color: #e5e7eb;
+    border: 1px solid #4b5563;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 600;
+    text-transform: none;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.spotfix-image-editor__btn:hover:not(:disabled) {
+    background: #374151;
+}
+
+.spotfix-image-editor__btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.spotfix-image-editor__btn svg {
+    display: block;
+    pointer-events: none;
+}
+
+.spotfix-image-editor__btn--active {
+    background: #22a475;
+    border-color: #22a475;
+    color: #ffffff;
+}
+
+.spotfix-image-editor__btn--active:hover:not(:disabled) {
+    background: #1d8f66;
+}
+
+.spotfix-image-editor__btn-primary {
+    background: #22a475;
+    border-color: #22a475;
+    color: #ffffff;
+}
+
+.spotfix-image-editor__btn-primary:hover:not(:disabled) {
+    background: #1d8f66;
+}
+
+.spotfix-image-editor__color {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    border: 2px solid #4b5563;
+    border-radius: 50%;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.spotfix-image-editor__color--active {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px #22a475;
+}
+
+.spotfix-image-editor__stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overflow: hidden;
+}
+
+.spotfix-image-editor__canvas {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    background: #ffffff;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    touch-action: none;
+}
+
+.spotfix-image-editor__text-input {
+    position: absolute;
+    min-width: 160px;
+    margin: 0;
+    padding: 2px 4px;
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px dashed #ffffff;
+    border-radius: 3px;
+    outline: none;
+    font-family: 'SpotFix Inter', Inter, Arial, sans-serif;
+    font-weight: 700;
+    line-height: 1.2;
+    user-select: text;
+    -webkit-user-select: text;
+}
