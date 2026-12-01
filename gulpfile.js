@@ -14,7 +14,6 @@ let browserSync = require('browser-sync').create();
 function bundle_src_js() {
     const cssStream = processCSS();
     const jsStream = gulp.src([
-        'js/src/lib/html2canvas.js',
         'js/src/lib/dom-to-image.js',
         'js/src/safeStorage.js',
         'js/src/localDB.js',
@@ -53,7 +52,8 @@ function minify_js() {
 }
 
 function processCSS() {
-    return gulp.src('styles/doboard-widget.css')
+    return gulp.src(['styles/spotfix-fonts.css', 'styles/doboard-widget.css'])
+        .pipe(concat('spotfix.css'))
         .pipe(cleanCSS())
         .pipe(wrap('let spotFixCSS = `<%= contents %>`;'))
         .pipe(concat('css-as-js.js'))
