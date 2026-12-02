@@ -2211,6 +2211,8 @@ input:checked + .slider:before {
 }
 
 .doboard_task_widget-tech_data {
+    /* The "Add technical data" option is hidden visually: its checkboxes stay checked and data is still collected */
+    display: none;
     /* Description container above has margin-bottom: 16px; pull the block up to an 8px gap */
     margin: -8px 0 16px;
     color: #40484F;
