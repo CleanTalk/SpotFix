@@ -12,13 +12,14 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
 
     // Get pending task from LS
     const pendingTaskRaw = spotfixStorage.getItem('spotfix_pending_task');
-    if (!pendingTaskRaw) throw new Error('No pending task data');
+    if (!pendingTaskRaw) return null;
 
     let pendingTask;
     try {
         pendingTask = JSON.parse(pendingTaskRaw);
     } catch (error) {
-        throw new Error('Invalid pending task data');
+        spotfixStorage.removeItem('spotfix_pending_task');
+        return null;
     }
 
     // Form taskDetails for task creation
@@ -313,7 +314,7 @@ function registerUser(taskDetails) {
                 spotfixStorage.setItem('spotfix_session_id', response.sessionId);
                 spotfixStorage.setItem('spotfix_user_id', response.userId);
                 setSpotfixEmail(response.email);
-                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts));
+                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts || []));
                 spotfixIndexedDB.init();
                 spotfixStorage.setItem('spotfix_widget_is_closed', '0');
                 wsSpotfix.connect();
@@ -321,12 +322,6 @@ function registerUser(taskDetails) {
                 userUpdate(projectToken, accountId);
                 return response;
             } else if (response.operationStatus === 'SUCCESS' && response.operationMessage && response.operationMessage.length > 0) {
-                if (response.operationMessage == 'Waiting for email confirmation') {
-                    response.operationMessage = 'Waiting for an email confirmation. Please check your Inbox.';
-                	if (document.getElementById('doboard_task_widget-error_message').innerText === 'Waiting for an email confirmation. Please check your Inbox.') {
-                        response.operationMessage = 'Incorrect email address. Please confirm your email to create the spot.';
-                    }
-                }
                 if (typeof showMessageCallback === 'function') {
                     showMessageCallback(response.operationMessage, 'notice');
                 }

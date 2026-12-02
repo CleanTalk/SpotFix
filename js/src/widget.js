@@ -79,9 +79,13 @@ class CleanTalkWidgetDoboard {
                 // Confirm email and create task
                 const createdTask = await spotFixConfirmUserEmail(emailToken, {...this.params, task_type: this.new_task_type});
                 this.allTasksData = await getAllTasks(this.params, this.nonRequesting);
-                // Open task interface
-                this.currentActiveTaskId = createdTask.taskId;
-                type = 'concrete_issue';
+                if (createdTask?.taskId) {
+                    // Open task interface
+                    this.currentActiveTaskId = createdTask.taskId;
+                    type = 'concrete_issue';
+                } else if (type === 'wrap') {
+                    type = 'all_issues';
+                }
                 storageSetWidgetIsClosed(false);
                 // Clear email_confirmation_token from URL
                 urlParams.delete('email_confirmation_token');
@@ -353,6 +357,8 @@ class CleanTalkWidgetDoboard {
                         // @ToDo Do not know what to de here: throw an error or pass log message?
                         return;
                     }
+
+                    spotfixStorage.removeItem('spotfix_pending_task');
 
                     if ( submitTaskResult.isPublic !== undefined ) {
                         this.selectedData.isPublic = submitTaskResult.isPublic
@@ -2428,7 +2434,9 @@ class CleanTalkWidgetDoboard {
     async submitTask(taskDetails) {
         if (!spotfixStorage.getItem('spotfix_session_id')) {
             await registerUser(taskDetails)(this.registrationShowMessage);
-            if ( taskDetails.userPassword ) {
+            // Registration v2 may already issue a session. Log in only if it did not:
+            // the hidden password field can be autofilled by the browser with an unrelated password.
+            if ( taskDetails.userPassword && ! spotfixStorage.getItem('spotfix_session_id') ) {
                 await loginUser(taskDetails)(this.registrationShowMessage);
                 checkLogInOutButtonsVisible();
             }

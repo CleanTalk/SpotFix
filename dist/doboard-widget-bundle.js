@@ -8356,6 +8356,8 @@ const registerUserDoboard = async (projectToken, accountId, email, nickname) => 
         account_id: accountId,
         confirmation_url: email,
         lead_source: 'spotfix_' + window.location.hostname,
+        // Registration v2: session is issued right away, email confirmation is not required to use the widget
+        registration_version: 2,
     };
     if (email && nickname) {
         data.email = email;
@@ -8373,15 +8375,23 @@ const registerUserDoboard = async (projectToken, accountId, email, nickname) => 
         }
     }
     const result = await spotfixApiCall(data, 'user_registration');
+    const nextAction = result.next_action;
+    let accounts = result.accounts;
+    if (!accounts && result.account_id) {
+        accounts = [{account_id: result.account_id}];
+    }
     return {
         sessionId: result.session_id,
         userId: result.user_id,
         email: result.email,
-        accountExists: result.user_email_confirmed === 1,
+        // v2 returns next_action="sign_in" for an existing email; fall back to the legacy flag otherwise
+        accountExists: nextAction ? nextAction === 'sign_in' : result.user_email_confirmed === 1,
+        nextAction: nextAction,
+        emailVerificationStatus: result.email_verification_status,
         operationMessage: result.operation_message,
         operationStatus: result.operation_status,
         userEmailConfirmed: result.user_email_confirmed,
-        accounts: result.accounts,
+        accounts: accounts,
     };
 };
 
@@ -8396,6 +8406,7 @@ const loginUserDoboard = async (email, password) => {
         userId: result.user_id,
         email: result.email,
         accountExists: result.user_email_confirmed === 1,
+        emailVerificationStatus: result.email_verification_status,
         operationMessage: result.operation_message,
         operationStatus: result.operation_status,
         userEmailConfirmed: result.user_email_confirmed,
@@ -8881,13 +8892,14 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
 
     // Get pending task from LS
     const pendingTaskRaw = spotfixStorage.getItem('spotfix_pending_task');
-    if (!pendingTaskRaw) throw new Error('No pending task data');
+    if (!pendingTaskRaw) return null;
 
     let pendingTask;
     try {
         pendingTask = JSON.parse(pendingTaskRaw);
     } catch (error) {
-        throw new Error('Invalid pending task data');
+        spotfixStorage.removeItem('spotfix_pending_task');
+        return null;
     }
 
     // Form taskDetails for task creation
@@ -9182,7 +9194,7 @@ function registerUser(taskDetails) {
                 spotfixStorage.setItem('spotfix_session_id', response.sessionId);
                 spotfixStorage.setItem('spotfix_user_id', response.userId);
                 setSpotfixEmail(response.email);
-                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts));
+                spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts || []));
                 spotfixIndexedDB.init();
                 spotfixStorage.setItem('spotfix_widget_is_closed', '0');
                 wsSpotfix.connect();
@@ -9190,12 +9202,6 @@ function registerUser(taskDetails) {
                 userUpdate(projectToken, accountId);
                 return response;
             } else if (response.operationStatus === 'SUCCESS' && response.operationMessage && response.operationMessage.length > 0) {
-                if (response.operationMessage == 'Waiting for email confirmation') {
-                    response.operationMessage = 'Waiting for an email confirmation. Please check your Inbox.';
-                	if (document.getElementById('doboard_task_widget-error_message').innerText === 'Waiting for an email confirmation. Please check your Inbox.') {
-                        response.operationMessage = 'Incorrect email address. Please confirm your email to create the spot.';
-                    }
-                }
                 if (typeof showMessageCallback === 'function') {
                     showMessageCallback(response.operationMessage, 'notice');
                 }
@@ -9662,9 +9668,13 @@ class CleanTalkWidgetDoboard {
                 // Confirm email and create task
                 const createdTask = await spotFixConfirmUserEmail(emailToken, {...this.params, task_type: this.new_task_type});
                 this.allTasksData = await getAllTasks(this.params, this.nonRequesting);
-                // Open task interface
-                this.currentActiveTaskId = createdTask.taskId;
-                type = 'concrete_issue';
+                if (createdTask?.taskId) {
+                    // Open task interface
+                    this.currentActiveTaskId = createdTask.taskId;
+                    type = 'concrete_issue';
+                } else if (type === 'wrap') {
+                    type = 'all_issues';
+                }
                 storageSetWidgetIsClosed(false);
                 // Clear email_confirmation_token from URL
                 urlParams.delete('email_confirmation_token');
@@ -9936,6 +9946,8 @@ class CleanTalkWidgetDoboard {
                         // @ToDo Do not know what to de here: throw an error or pass log message?
                         return;
                     }
+
+                    spotfixStorage.removeItem('spotfix_pending_task');
 
                     if ( submitTaskResult.isPublic !== undefined ) {
                         this.selectedData.isPublic = submitTaskResult.isPublic
@@ -12011,7 +12023,9 @@ class CleanTalkWidgetDoboard {
     async submitTask(taskDetails) {
         if (!spotfixStorage.getItem('spotfix_session_id')) {
             await registerUser(taskDetails)(this.registrationShowMessage);
-            if ( taskDetails.userPassword ) {
+            // Registration v2 may already issue a session. Log in only if it did not:
+            // the hidden password field can be autofilled by the browser with an unrelated password.
+            if ( taskDetails.userPassword && ! spotfixStorage.getItem('spotfix_session_id') ) {
                 await loginUser(taskDetails)(this.registrationShowMessage);
                 checkLogInOutButtonsVisible();
             }
