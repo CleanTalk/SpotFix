@@ -628,6 +628,8 @@ function spotfixTechAgo(time, now) {
 
 const SPOTFIX_TECH_TITLE_STYLE = 'font-weight: 600;';
 const SPOTFIX_TECH_MONO_STYLE = 'font-family: Consolas, Menlo, Monaco, \'Courier New\', monospace; font-size: 13px;';
+const SPOTFIX_TECH_SECTION_TITLE_STYLE =
+    'font-weight: 600; font-size: 13px; display: inline-block; margin-bottom: 6px;';
 
 function spotfixFormatTechData(data) {
     if (!data) return '';
@@ -635,7 +637,8 @@ function spotfixFormatTechData(data) {
     const esc = spotfixTechEscape;
     const title = (text) => `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(text)}</span>`;
     const section = (heading, lines) => `<span style="${SPOTFIX_TECH_MONO_STYLE}">` +
-        `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(heading)}</span><br>${lines.map(esc).join('<br>')}</span>`;
+        `<span style="${SPOTFIX_TECH_SECTION_TITLE_STYLE}">${esc(heading)}</span><br>` +
+        `${lines.map(esc).join('<br>')}</span>`;
     const sections = [];
 
     if (data.environment) {
