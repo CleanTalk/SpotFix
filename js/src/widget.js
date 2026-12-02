@@ -836,7 +836,7 @@ class CleanTalkWidgetDoboard {
                 }
 
                 registerOnlyButton.disabled = false;
-                registerOnlyButton.innerText = 'Sign up';
+                registerOnlyButton.innerText = 'Sign up & Send';
             });
         }
     }
