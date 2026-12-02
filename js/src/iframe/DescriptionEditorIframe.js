@@ -102,7 +102,7 @@ class DescriptionEditorIframe {
         this.iframe.id = 'spotfix-description-editor-iframe';
         this.iframe.className = 'spotfix-tinymce-iframe';
         this.iframe.style.cssText =
-            'width: 100%; min-height: 200px; height: 100%; border: 1px solid #BBC7D1; border-radius: 4px; background: transparent;';
+            'width: 100%; min-height: 188px; height: 100%; border: 1px solid #BBC7D1; border-radius: 4px; background: transparent;';
 
         const parent = targetElement.parentElement;
 
@@ -177,7 +177,7 @@ class DescriptionEditorIframe {
             <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
             html, body { height: 100%; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: transparent; }
-            #editor-container { min-height: 190px; background: #fff; border-radius: 4px; }
+            #editor-container { min-height: 178px; background: #fff; border-radius: 4px; }
             .tox-tinymce { border: none !important; position: absolute !important; height: 100% !important;}
             .tox-editor-header { border-bottom: none !important; }
             .tox-toolbar__group {display: inline-flex !important; width: 90% !important; justify-content: space-around}
@@ -216,7 +216,7 @@ class DescriptionEditorIframe {
                 menubar: false,
                 statusbar: false,
                 toolbar_location: "bottom",
-                height: 200,
+                height: 188,
                 width: "100%",
                 placeholder: "Describe the issue using at least 10 characters.",
                 content_style: \`.mce-content-body[data-mce-placeholder]:not(.mce-visualblocks)::before {

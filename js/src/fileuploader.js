@@ -457,7 +457,7 @@ class FileUploader {
 
         if (domtoimageLib) {
             try {
-                const renderPromise = domtoimageLib.toBlob(document.documentElement, {
+                const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
                     bgcolor: bgColor,
                     width: window.innerWidth,
                     height: window.innerHeight,
@@ -470,7 +470,7 @@ class FileUploader {
                         if (node.tagName === 'NOSCRIPT' || node.tagName === 'IFRAME') return false;
                         return true;
                     }
-                });
+                }));
 
                 const timeoutPromise = new Promise((_, reject) => {
                     setTimeout(() => reject(new Error('Timeout: dom-to-image. CORS')), 8000);
@@ -499,7 +499,7 @@ class FileUploader {
 
                 if (document.fonts && document.fonts.ready) await document.fonts.ready;
 
-                const canvas = await html2canvas(document.documentElement, {
+                const canvas = await spotfixTechRunIgnored(() => html2canvas(document.documentElement, {
                     useCORS: true,
                     allowTaint: false,
                     logging: false,
@@ -526,7 +526,7 @@ class FileUploader {
                         clonedDoc.querySelectorAll('iframe').forEach(ifr => ifr.remove());
                         clonedDoc.querySelectorAll('.doboard_task_widget').forEach(w => w.style.display = 'none');
                     }
-                });
+                }));
 
                 blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
 

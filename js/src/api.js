@@ -182,7 +182,6 @@ const registerUserDoboard = async (projectToken, accountId, email, nickname) => 
         account_id: accountId,
         confirmation_url: email,
         lead_source: 'spotfix_' + window.location.hostname,
-        // Registration v2: session is issued right away, email confirmation is not required to use the widget
         registration_version: 2,
     };
     if (email && nickname) {
@@ -210,7 +209,6 @@ const registerUserDoboard = async (projectToken, accountId, email, nickname) => 
         sessionId: result.session_id,
         userId: result.user_id,
         email: result.email,
-        // v2 returns next_action="sign_in" for an existing email; fall back to the legacy flag otherwise
         accountExists: nextAction ? nextAction === 'sign_in' : result.user_email_confirmed === 1,
         nextAction: nextAction,
         emailVerificationStatus: result.email_verification_status,

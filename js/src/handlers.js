@@ -15,8 +15,9 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
     if (!pendingTaskRaw) return null;
 
     let pendingTask;
+    let techDataHtml = '';
     try {
-        pendingTask = JSON.parse(pendingTaskRaw);
+        ({techDataHtml = '', ...pendingTask} = JSON.parse(pendingTaskRaw));
     } catch (error) {
         spotfixStorage.removeItem('spotfix_pending_task');
         return null;
@@ -32,6 +33,7 @@ async function spotFixConfirmUserEmail(emailConfirmationToken, params) {
         projectId: params.projectId,
         accountId: params.accountId,
         taskMeta: JSON.stringify(pendingTask),
+        techDataHtml: techDataHtml,
     };
 
     // Create task
@@ -152,11 +154,13 @@ async function handleCreateTask(sessionId, taskDetails) {
         projectToken: taskDetails.projectToken,
         accountId: taskDetails.accountId,
     };
+    const techData = taskDetails.techDataHtml ? '<br><br>' + taskDetails.techDataHtml : '';
+    const initialCommentText = taskDetails.taskDescription + techData + sign;
 
     let lastCommentError = null;
     for (let attempt = 1; attempt <= SPOTFIX_INITIAL_COMMENT_ATTEMPTS; attempt++) {
         try {
-            result.initialComment = await addTaskComment(commentParams, result.taskId, taskDetails.taskDescription + sign);
+            result.initialComment = await addTaskComment(commentParams, result.taskId, initialCommentText);
             if (result.initialComment) {
                 spotFixTaskWithoutComment = null;
                 return result;

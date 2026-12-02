@@ -167,9 +167,33 @@ class SpotFixTemplatesLoader {
             <label class="spotfix_placeholder_title" for="doboard_task_widget-title">Report name</label>
         </div>
 
-        <div id="doboard_task_widget-description-container" class="doboard_task_widget-input-container doboard_task_widget-input-container-textarea" style="flex-grow: 1; min-height: 200px">
+        <div id="doboard_task_widget-description-container" class="doboard_task_widget-input-container doboard_task_widget-input-container-textarea" style="flex-grow: 1; min-height: 188px">
             <textarea id="doboard_task_widget-description" class="doboard_task_widget-field" name="description" placeholder="Describe the issue using at least 10 characters." required></textarea>
             <label for="doboard_task_widget-description" style="top:1px" class="doboard_task_widget-field-textarea-label" >Description</label>
+        </div>
+
+        <div class="doboard_task_widget-tech_data" id="doboard_task_widget-tech_data">
+            <div class="doboard_task_widget-tech_data-main">
+                <label class="doboard_task_widget-tech_data-option">
+                    <input type="checkbox" id="doboard_task_widget-tech_data-enabled" class="doboard_task_widget-tech_data-main_checkbox">
+                    <span>Add technical data</span>
+                </label>
+                <span class="doboard_task_widget-tech_data-chevron" id="doboard_task_widget-tech_data-chevron"></span>
+            </div>
+            <div class="doboard_task_widget-tech_data-options" id="doboard_task_widget-tech_data-options">
+                <label class="doboard_task_widget-tech_data-option">
+                    <input type="checkbox" id="doboard_task_widget-tech_data-device" class="doboard_task_widget-tech_data-sub">
+                    <span>Device and environment</span>
+                </label>
+                <label class="doboard_task_widget-tech_data-option">
+                    <input type="checkbox" id="doboard_task_widget-tech_data-js_errors" class="doboard_task_widget-tech_data-sub">
+                    <span>JS errors</span>
+                </label>
+                <label class="doboard_task_widget-tech_data-option">
+                    <input type="checkbox" id="doboard_task_widget-tech_data-network_errors" class="doboard_task_widget-tech_data-sub">
+                    <span>Network errors</span>
+                </label>
+            </div>
         </div>
 
         <div class="doboard_task_widget__file-upload__wrapper" id="doboard_task_widget__file-upload__wrapper">
