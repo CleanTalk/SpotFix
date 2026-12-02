@@ -11195,7 +11195,7 @@ class CleanTalkWidgetDoboard {
                 }
 
                 registerOnlyButton.disabled = false;
-                registerOnlyButton.innerText = 'Sign up';
+                registerOnlyButton.innerText = 'Sign up & Send';
             });
         }
     }
@@ -15519,7 +15519,7 @@ class SpotFixTemplatesLoader {
                                 <label for="doboard_task_widget-user_password">Password</label>
                             </div>
                         </div>
-                        <button id="doboard_task_widget-register_only_button" class="doboard_task_widget-submit_button doboard_task_widget-hidden" style="margin-top: 8px; width: 100%;">Sign up</button>
+                        <button id="doboard_task_widget-register_only_button" class="doboard_task_widget-submit_button doboard_task_widget-hidden" style="margin-top: 8px; width: 100%;">Sign up &amp; Send</button>
                         <br/>
                         <i>Note about DoBoard register and accepting email notifications about tasks have to be here.</i>
                         
