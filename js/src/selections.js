@@ -427,6 +427,13 @@ function spotFixHighlightText(place, spot, widgetInstance) {
         </div>
     `;
     wrappers[0].insertBefore(tooltipSpan, wrappers[0].firstChild);
+    // Every piece of the highlight shows this tooltip on hover (see spotFixSetupTooltipHover)
+    wrappers.forEach((wrapper) => spotFixHighlightTooltips.set(wrapper, tooltipSpan));
+    spotFixTooltipSpotLength.set(tooltipSpan, place.end - place.start);
+    spotFixSetupTooltipHover();
+    if (spotFixTooltipPinnedTaskId !== null && String(spot.taskId) === spotFixTooltipPinnedTaskId) {
+        spotFixShowTooltip(tooltipSpan, spot.taskId);
+    }
 
     const link = tooltipSpan.querySelector('.doboard_task_widget-see-task');
     if (link && widgetInstance) {
@@ -436,6 +443,85 @@ function spotFixHighlightText(place, spot, widgetInstance) {
             widgetInstance.showOneTask();
         });
     }
+}
+
+// Highlight piece => tooltip of its spot
+const spotFixHighlightTooltips = new WeakMap();
+// Tooltip => length of its spot text: of the overlapping spots under the pointer, the shortest one is shown
+const spotFixTooltipSpotLength = new WeakMap();
+// Delay before the tooltip hides: the pointer can cross the gap between the text and the tooltip to click "Here"
+const SPOTFIX_TOOLTIP_HIDE_DELAY = 300;
+const SPOTFIX_TOOLTIP_VISIBLE_CLASS = 'doboard_task_widget-text_selection_tooltip--visible';
+let spotFixTooltipHoverReady = false;
+let spotFixTooltipHideTimer = null;
+// The tooltip of the spot the widget has scrolled to stays until another spot is hovered.
+// It is kept by the task: the widget re-creates highlights (and so tooltips) after scrolling.
+let spotFixTooltipPinned = null;
+let spotFixTooltipPinnedTaskId = null;
+
+/**
+ * Show the tooltip of one spot and hide the others: only one tooltip is visible at a time
+ * @param {Element|null} tooltip
+ * @param {int|string|null} [pinTaskId] Keep the tooltip of this task visible when the pointer moves away
+ */
+function spotFixShowTooltip(tooltip, pinTaskId = null) {
+    clearTimeout(spotFixTooltipHideTimer);
+    spotFixTooltipHideTimer = null;
+    if (pinTaskId !== null && pinTaskId !== undefined && pinTaskId !== '') {
+        spotFixTooltipPinned = tooltip;
+        spotFixTooltipPinnedTaskId = String(pinTaskId);
+    } else if (tooltip !== spotFixTooltipPinned) {
+        spotFixTooltipPinned = null;
+        spotFixTooltipPinnedTaskId = null;
+    }
+    document.querySelectorAll('.' + SPOTFIX_TOOLTIP_VISIBLE_CLASS).forEach((element) => {
+        if (element !== tooltip) {
+            element.classList.remove(SPOTFIX_TOOLTIP_VISIBLE_CLASS);
+        }
+    });
+    if (tooltip) {
+        tooltip.classList.add(SPOTFIX_TOOLTIP_VISIBLE_CLASS);
+    }
+}
+
+/**
+ * Tooltips are hidden until the pointer is over the highlight of their spot (a tap on touch screens).
+ * When highlights overlap, the shortest spot under the pointer is shown, whatever the nesting order of the pieces.
+ * Installed once, on the document.
+ */
+function spotFixSetupTooltipHover() {
+    if (spotFixTooltipHoverReady) {
+        return;
+    }
+    spotFixTooltipHoverReady = true;
+    document.addEventListener('pointerover', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        let tooltip = null;
+        // Over a tooltip: keep it (the pointer is on its way to "Here")
+        const overTooltip = target && target.closest('.' + SPOTFIX_HIGHLIGHT_TOOLTIP_CLASS);
+        if (overTooltip) {
+            tooltip = overTooltip;
+        } else {
+            let piece = target && target.closest('.' + SPOTFIX_HIGHLIGHT_CLASS);
+            while (piece) {
+                const candidate = spotFixHighlightTooltips.get(piece);
+                const shorter = !tooltip ||
+                    spotFixTooltipSpotLength.get(candidate) < spotFixTooltipSpotLength.get(tooltip);
+                if (candidate && shorter) {
+                    tooltip = candidate;
+                }
+                piece = piece.parentElement && piece.parentElement.closest('.' + SPOTFIX_HIGHLIGHT_CLASS);
+            }
+        }
+        if (tooltip && tooltip.isConnected) {
+            spotFixShowTooltip(tooltip);
+            return;
+        }
+        const visible = document.querySelector('.' + SPOTFIX_TOOLTIP_VISIBLE_CLASS);
+        if (!spotFixTooltipHideTimer && visible && visible !== spotFixTooltipPinned) {
+            spotFixTooltipHideTimer = setTimeout(() => spotFixShowTooltip(null), SPOTFIX_TOOLTIP_HIDE_DELAY);
+        }
+    });
 }
 
 /**
@@ -454,6 +540,11 @@ function spotFixScrollToNodePath(path, taskId) {
     }
     if (node && node.scrollIntoView) {
         node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // The spot the visitor is taken to shows its tooltip until another spot is hovered
+        const tooltip = spotFixHighlightTooltips.get(node);
+        if (tooltip && tooltip.isConnected) {
+            spotFixShowTooltip(tooltip, taskId);
+        }
         return true;
     }
     return false;

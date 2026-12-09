@@ -1417,6 +1417,15 @@
     text-decoration: underline;
 }
 
+/* Hidden until the pointer is over the highlight of its spot: one tooltip at a time (spotFixShowTooltip) */
+.doboard_task_widget-text_selection_tooltip {
+    display: none;
+}
+
+.doboard_task_widget-text_selection_tooltip.doboard_task_widget-text_selection_tooltip--visible {
+    display: block;
+}
+
 .doboard_task_widget-text_selection_tooltip {
     position: absolute;
     bottom: 100%;
