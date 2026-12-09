@@ -985,7 +985,7 @@ class CleanTalkWidgetDoboard {
                 ? this.allTasksData.filter(task => {
                     try {
                         const meta = task.taskMeta ? JSON.parse(task.taskMeta) : {};
-                        return meta.pageURL === window.location.href;
+                        return spotFixIsCurrentPageUrl(meta.pageURL);
                     } catch (e) { return false; }
                 }).length
                 : 0;
@@ -1250,10 +1250,11 @@ class CleanTalkWidgetDoboard {
                         finishedContainer.classList.toggle('expanded');
                         finishedHeader.classList.toggle('expanded');
 
+                        // The previous highlights are removed first: the same spot must not be wrapped twice
+                        spotFixRemoveHighlights();
                         if (finishedContainer.classList.contains('expanded')) {
                             spotFixHighlightElements(this.cachedSpotsToBeHighlighted, this);
                         } else {
-                            spotFixRemoveHighlights();
                             spotFixHighlightElements(this.cachedSpotsToBeHighlighted.filter(item => !item.isFixed), this);
                         }
 
@@ -1295,10 +1296,9 @@ class CleanTalkWidgetDoboard {
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
-                const currentURL = window.location.href;
                 const sortedTasks = tasks.sort((a, b) => {
-                    const aIsHere = JSON.parse(a.taskMeta)?.pageURL === currentURL ? 1 : 0;
-                    const bIsHere = JSON.parse(b.taskMeta)?.pageURL === currentURL ? 1 : 0;
+                    const aIsHere = spotFixIsCurrentPageUrl(JSON.parse(a.taskMeta)?.pageURL) ? 1 : 0;
+                    const bIsHere = spotFixIsCurrentPageUrl(JSON.parse(b.taskMeta)?.pageURL) ? 1 : 0;
                     return bIsHere - aIsHere;
                 });
 
@@ -1346,18 +1346,19 @@ class CleanTalkWidgetDoboard {
                         }
                     }
 
-                    if (currentPageURL === window.location.href) {
+                    if (spotFixIsCurrentPageUrl(currentPageURL)) {
                         issuesQuantityOnPage++;
                         taskNodePath = taskData ? taskData.nodePath : '';
                     }
 
-                    if (!showOnlyCurrentPage || currentPageURL === window.location.href) {
+                    if (!showOnlyCurrentPage || spotFixIsCurrentPageUrl(currentPageURL)) {
                         const taskFullDetails = getTaskFullDetails(tasksFullDetails, taskId);
                         const avatarData = getAvatarData(taskFullDetails);
                         const hasUpdates = !!(notifications?.find(item => +item?.task_id === elTask?.taskId));
                         const isDone = elTask.taskStatus === 'DONE';
                         const meta = JSON.parse(elTask.taskMeta);
-                        const isNoRelevant = meta.pageURL && meta.pageURL === window.location.href && meta.nodePath && !spotFixRetrieveNodeFromPath(meta.nodePath);
+                        const isNoRelevant = spotFixIsCurrentPageUrl(meta.pageURL) && meta.nodePath &&
+                            !spotFixRetrieveNodeFromPath(meta.nodePath) && !spotFixLocateSpot(meta);
                         const isTaskWithoutReference = !meta?.pageURL;
 
                         const elementBgCSSClass = isFinishedGroup
@@ -1443,10 +1444,11 @@ class CleanTalkWidgetDoboard {
                             finishedContainer.classList.toggle('expanded');
                             finishedHeader.classList.toggle('expanded');
 
+                            // The previous highlights are removed first: the same spot must not be wrapped twice
+                            spotFixRemoveHighlights();
                             if (finishedContainer.classList.contains('expanded')) {
                                 spotFixHighlightElements(spotsToBeHighlighted, this);
                             } else {
-                                spotFixRemoveHighlights();
                                 spotFixHighlightElements(spotsToBeHighlighted.filter(item => !item.isFixed), this);
                             }
 
@@ -1469,10 +1471,11 @@ class CleanTalkWidgetDoboard {
                 this.savedIssuesQuantityOnPage = issuesQuantityOnPage;
                 this.savedIssuesQuantityAll = tasks.length;
                 const finishedSpotsListHeader = document.getElementById('finishedTasksHeader');
+                // The previous highlights are removed first: the same spot must not be wrapped twice
+                spotFixRemoveHighlights();
                 if (finishedSpotsListHeader?.classList?.contains('expanded')) {
                     spotFixHighlightElements(spotsToBeHighlighted, this);
                 } else {
-                    spotFixRemoveHighlights();
                     spotFixHighlightElements(spotsToBeHighlighted.filter(item => !item.isFixed), this);
                 }
                 const headerSpan = document.querySelector('.doboard_task_widget-header span');
@@ -1713,7 +1716,7 @@ class CleanTalkWidgetDoboard {
                 if (taskCache.meta && taskCache.nodePath) {
                     spotFixHighlightElements([{...taskCache.meta, taskId: currentTaskId}], this);
                     if (typeof spotFixScrollToNodePath === 'function') {
-                        spotFixScrollToNodePath(taskCache.nodePath);
+                        spotFixScrollToNodePath(taskCache.nodePath, currentTaskId);
                     }
                 }
 
@@ -1817,7 +1820,10 @@ class CleanTalkWidgetDoboard {
             }
 
             if (meta && (isPageUrlString || issueLinkElement)) {
-                if (meta.pageURL && meta.pageURL === window.location.href && meta.nodePath && !spotFixRetrieveNodeFromPath(meta.nodePath)) {
+                if (
+                    spotFixIsCurrentPageUrl(meta.pageURL) && meta.nodePath &&
+                    !spotFixRetrieveNodeFromPath(meta.nodePath) && !spotFixLocateSpot(meta)
+                ) {
                     templateVariables.taskFormattedPageUrl = `<span>The link to the content has been lost because the content was changed, deleted, or moved to another URL.</span>`;
                 } else if (meta?.pageURL) {
                     const safeUrl = this.escapeHtml(getSafeUrl(meta.pageURL));
@@ -1846,7 +1852,7 @@ class CleanTalkWidgetDoboard {
             if (meta && nodePath) {
                 spotFixHighlightElements([{...meta, taskId: currentTaskData.taskId}], this);
                 if (typeof spotFixScrollToNodePath === 'function') {
-                    spotFixScrollToNodePath(nodePath);
+                    spotFixScrollToNodePath(nodePath, currentTaskData.taskId);
                 }
             }
 
@@ -2352,9 +2358,8 @@ class CleanTalkWidgetDoboard {
                     nodePath = null;
                 }
 
-                if (nodePath) {
-                    spotFixScrollToNodePath(nodePath);
-                }
+                // The spot may have moved on the page: its highlight (found by the task) is preferred to the path
+                spotFixScrollToNodePath(nodePath, item.getAttribute('data-task-id'));
 
                 this.currentActiveTaskId = item.getAttribute('data-task-id');
                 await this.showOneTask();
@@ -2375,7 +2380,7 @@ class CleanTalkWidgetDoboard {
 
         if (taskHighlightData) {
             spotFixRemoveHighlights();
-            spotFixHighlightElements([taskHighlightData], this)
+            spotFixHighlightElements([{...taskHighlightData, taskId: this.currentActiveTaskId}], this);
             this.positionWidgetContainer();
         }
 

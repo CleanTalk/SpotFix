@@ -1407,7 +1407,9 @@
 
 .doboard_task_widget-text_selection {
     position: relative;
-    display: inline-block;
+    /* inline, not inline-block: a highlight is split into one span per text node,
+       and inline-block would drop the spaces at the span edges */
+    display: inline;
 }
 
 .doboard_task_widget-see-task {
