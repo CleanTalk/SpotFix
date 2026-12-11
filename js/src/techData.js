@@ -628,6 +628,66 @@ function spotfixTechAgo(time, now) {
 
 const SPOTFIX_TECH_TITLE_STYLE = 'font-weight: 600;';
 const SPOTFIX_TECH_MONO_STYLE = 'font-family: Consolas, Menlo, Monaco, \'Courier New\', monospace; font-size: 13px;';
+const SPOTFIX_TECH_SECTION_TITLE_STYLE =
+    'font-weight: 600; font-size: 13px; display: inline-block; margin-bottom: 6px;';
+
+const SPOTFIX_TECH_DATA_TITLE = 'Technical data';
+const SPOTFIX_SPOT_SIGN_TEXT = 'The spot has been posted at the following URL';
+
+function spotfixTechIsHidden(node, root) {
+    for (let el = node; el && el !== root; el = el.parentNode) {
+        if (el.nodeType === Node.ELEMENT_NODE && el.style && el.style.display === 'none') return true;
+    }
+    return false;
+}
+
+/**
+ * Hide technical data in a comment visually: the comment text stays as is,
+ * the "Technical data" block (title and everything after it, up to the spot sign) is wrapped
+ * into an invisible span. Covers comments sent before technical data was hidden on creation.
+ * @param {string} html
+ * @return {string}
+ */
+function spotfixHideTechDataInHtml(html) {
+    if (!html || html.indexOf(SPOTFIX_TECH_DATA_TITLE) === -1) return html;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const root = template.content;
+    const title = [...root.querySelectorAll('b, strong, span')].find((el) =>
+        el.textContent.trim() === SPOTFIX_TECH_DATA_TITLE && !spotfixTechIsHidden(el, root));
+    if (!title) return html;
+
+    const isSign = (node) => node.nodeType === Node.ELEMENT_NODE &&
+        node.textContent.indexOf(SPOTFIX_SPOT_SIGN_TEXT) !== -1;
+    let start = title;
+    while (start.previousSibling && start.previousSibling.nodeName === 'BR') {
+        start = start.previousSibling;
+    }
+    const wrapper = document.createElement('span');
+    wrapper.style.display = 'none';
+    start.parentNode.insertBefore(wrapper, start);
+    while (wrapper.nextSibling && !isSign(wrapper.nextSibling)) {
+        wrapper.appendChild(wrapper.nextSibling);
+    }
+
+    const container = document.createElement('div');
+    container.appendChild(root);
+    return container.innerHTML;
+}
+
+/**
+ * Whether a comment has nothing to show once technical data is hidden
+ * @param {string} html
+ * @return {boolean}
+ */
+function spotfixIsOnlyHiddenContent(html) {
+    const container = document.createElement('div');
+    container.innerHTML = html || '';
+    container.querySelectorAll('[style]').forEach((el) => {
+        if (el.style.display === 'none') el.remove();
+    });
+    return container.textContent.trim() === '' && !container.querySelector('img');
+}
 
 function spotfixFormatTechData(data) {
     if (!data) return '';
@@ -635,7 +695,8 @@ function spotfixFormatTechData(data) {
     const esc = spotfixTechEscape;
     const title = (text) => `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(text)}</span>`;
     const section = (heading, lines) => `<span style="${SPOTFIX_TECH_MONO_STYLE}">` +
-        `<span style="${SPOTFIX_TECH_TITLE_STYLE}">${esc(heading)}</span><br>${lines.map(esc).join('<br>')}</span>`;
+        `<span style="${SPOTFIX_TECH_SECTION_TITLE_STYLE}">${esc(heading)}</span><br>` +
+        `${lines.map(esc).join('<br>')}</span>`;
     const sections = [];
 
     if (data.environment) {

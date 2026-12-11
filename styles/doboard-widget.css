@@ -2210,7 +2210,10 @@ input:checked + .slider:before {
 }
 
 .doboard_task_widget-tech_data {
-    margin: 8px 0 4px;
+    /* The "Add technical data" option is hidden visually: its checkboxes stay checked and data is still collected */
+    display: none;
+    /* Description container above has margin-bottom: 16px; pull the block up to an 8px gap */
+    margin: -8px 0 16px;
     color: #40484F;
     font-size: 14px;
     line-height: 20px;
@@ -2236,22 +2239,61 @@ input:checked + .slider:before {
     user-select: none;
 }
 
+/* Custom-drawn checkbox: host sites often restyle native checkboxes (black fill, pseudo-element ticks),
+   so everything is set explicitly and protected with !important. */
 .doboard_task_widget-tech_data-option input[type="checkbox"] {
-    -webkit-appearance: checkbox;
-    appearance: auto;
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    padding: 0;
-    flex-shrink: 0;
-    accent-color: #22A475;
-    cursor: pointer;
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    position: relative !important;
+    display: inline-block !important;
+    box-sizing: border-box !important;
+    width: 16px !important;
+    height: 16px !important;
+    min-width: 16px !important;
+    min-height: 16px !important;
+    max-width: 16px !important;
+    max-height: 16px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    flex-shrink: 0 !important;
+    border: 1px solid #BBC7D1 !important;
+    border-radius: 3px !important;
+    background-color: #FFFFFF !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    outline: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    float: none !important;
+    transform: none !important;
+    vertical-align: middle !important;
+    cursor: pointer !important;
+}
+
+.doboard_task_widget-tech_data-option input[type="checkbox"]::before,
+.doboard_task_widget-tech_data-option input[type="checkbox"]::after {
+    content: none !important;
+    display: none !important;
+}
+
+.doboard_task_widget-tech_data-option input[type="checkbox"]:checked {
+    border-color: #22A475 !important;
+    background-color: #22A475 !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.2l2.6 2.6L12 5.4' fill='none' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+    background-repeat: no-repeat !important;
+    background-position: center !important;
+    background-size: 14px 14px !important;
+}
+
+.doboard_task_widget-tech_data-option input[type="checkbox"]:focus-visible {
+    box-shadow: 0 0 0 2px rgba(34, 164, 117, 0.3) !important;
 }
 
 .doboard_task_widget-tech_data-option input[type="checkbox"]:disabled,
 .doboard_task_widget-tech_data-option input[type="checkbox"]:disabled + span {
-    cursor: default;
-    opacity: 0.5;
+    cursor: default !important;
+    opacity: 0.5 !important;
 }
 
 .doboard_task_widget-tech_data-chevron,
@@ -2310,7 +2352,12 @@ input:checked + .slider:before {
     display: none;
     flex-direction: column;
     gap: 6px;
-    padding: 6px 0 0 24px;
+    padding: 6px 0 6px 24px;
+}
+
+.doboard_task_widget-tech_data-options .doboard_task_widget-tech_data-option {
+    font-size: 13px;
+    line-height: 18px;
 }
 
 .doboard_task_widget-tech_data.expanded .doboard_task_widget-tech_data-options {

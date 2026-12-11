@@ -815,15 +815,28 @@ class CleanTalkWidgetDoboard {
 
                         this.registrationShowMessage('Account already exists. Please login with your password.', 'notice');
                     } else if (spotfixStorage.getItem('spotfix_session_id')) {
-                        // Redraw widget after successful registration
-                        await this.createWidgetElement('create_issue');
+                        // The user is logged in right after registration
+                        this.setUserMenuData();
+
+                        // Send the spot that was filled in during registration
+                        const taskTitle = document.getElementById('doboard_task_widget-title')?.value;
+                        const taskDescription = this.getCreateTaskDescription(
+                            document.getElementById('doboard_task_widget-description')?.value || this.descriptionText);
+                        const submitButton = document.getElementById('doboard_task_widget-submit_button');
+                        if (taskTitle && submitButton && this.updateCreateTaskSubmitState(taskDescription)) {
+                            registerOnlyButton.classList.add('doboard_task_widget-hidden');
+                            submitButton.click();
+                        } else {
+                            // Nothing to send yet: redraw the form for the logged-in user
+                            await this.createWidgetElement('create_issue');
+                        }
                     }
                 } catch (error) {
                     this.registrationShowMessage(error.message, 'error');
                 }
 
                 registerOnlyButton.disabled = false;
-                registerOnlyButton.innerText = 'Sign up';
+                registerOnlyButton.innerText = 'Sign up & Send';
             });
         }
     }
@@ -1900,13 +1913,19 @@ class CleanTalkWidgetDoboard {
                         }
                     }
 
+                    // Technical data is kept in the comment text but not shown
+                    const commentBody = spotfixHideTechDataInHtml(comment.commentBody);
+                    if (!attachmentsHTML && spotfixIsOnlyHiddenContent(commentBody)) {
+                        continue;
+                    }
+
                     const baseCommentUrl = spotFixGetTaskBaseUrl(currentTaskData?.taskMeta);
                     const commentTaskId = currentTaskData?.taskId ?? taskDetails?.taskId;
                     const commentLink = `${baseCommentUrl}#spotfix_comment_${commentTaskId}_${comment?.commentId}`;
 
                     const commentData = {
                         commentAuthorName: comment.commentAuthorName,
-                        commentBody: comment.commentBody,
+                        commentBody: commentBody,
                         commentDate: comment.commentDate,
                         commentTime: comment.commentTime,
                         commentId: `spotfix_comment_${comment?.commentId}`,
@@ -2529,6 +2548,9 @@ class CleanTalkWidgetDoboard {
             if ( taskDetails.userPassword && ! spotfixStorage.getItem('spotfix_session_id') ) {
                 await loginUser(taskDetails)(this.registrationShowMessage);
                 checkLogInOutButtonsVisible();
+            }
+            if ( spotfixStorage.getItem('spotfix_session_id') ) {
+                this.setUserMenuData();
             }
         }
 

@@ -193,10 +193,10 @@ const registerUserDoboard = async (projectToken, accountId, email, nickname) => 
         try {
             const botDetectorData = JSON.parse(spotfixStorage.getItem('bot_detector_event_token'));
             if (botDetectorData?.value) {
-                data.bot_detector_event_token = botDetectorData?.value;
+                data.ct_bot_detector_event_token = botDetectorData?.value;
             }
         } catch (error) {
-            data.bot_detector_event_token = '';
+            data.ct_bot_detector_event_token = '';
         }
     }
     const result = await spotfixApiCall(data, 'user_registration');

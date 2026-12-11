@@ -154,6 +154,7 @@ async function handleCreateTask(sessionId, taskDetails) {
         projectToken: taskDetails.projectToken,
         accountId: taskDetails.accountId,
     };
+    // Technical data is sent as is; the widget hides it when showing comments (spotfixHideTechDataInHtml)
     const techData = taskDetails.techDataHtml ? '<br><br>' + taskDetails.techDataHtml : '';
     const initialCommentText = taskDetails.taskDescription + techData + sign;
 
@@ -284,7 +285,7 @@ function registerUser(taskDetails) {
     const pageURL = taskDetails?.selectedData?.pageURL ? taskDetails?.selectedData?.pageURL : window.location.href;
 
     const resultRegisterUser = (showMessageCallback) => registerUserDoboard(projectToken, accountId, userEmail, userName)
-        .then((response) => {
+        .then(async (response) => {
             if (response.accountExists) {
                 document.querySelector('.doboard_task_widget-accordion .doboard_task_widget-input-container').innerText = ksesFilter('Account already exists. Please, login using your password.');
                 document.querySelector('.doboard_task_widget-accordion .doboard_task_widget-input-container.hidden')?.classList?.remove('hidden');
@@ -295,13 +296,22 @@ function registerUser(taskDetails) {
             } else if (response.sessionId) {
                 spotfixStorage.setItem('spotfix_session_id', response.sessionId);
                 spotfixStorage.setItem('spotfix_user_id', response.userId);
-                setSpotfixEmail(response.email);
+                // Registration v2 response may not contain email: use the one from the registration form
+                setSpotfixEmail(response.email || userEmail);
                 spotfixStorage.setItem('spotfix_accounts', JSON.stringify(response.accounts || []));
-                spotfixIndexedDB.init();
+                checkLogInOutButtonsVisible();
                 spotfixStorage.setItem('spotfix_widget_is_closed', '0');
+                // The local DB is keyed by session: open it for the new session before using it
+                await spotfixIndexedDB.init();
                 wsSpotfix.connect();
                 wsSpotfix.subscribe();
                 userUpdate(projectToken, accountId);
+                // Load the new user into the local DB so the widget shows them as logged in, not as Guest
+                try {
+                    await getUserDoboard(response.sessionId, projectToken, accountId, response.userId);
+                } catch (error) {
+                    console.error('SpotFix: Failed to load the registered user:', error);
+                }
                 return response;
             } else if (response.operationStatus === 'SUCCESS' && response.operationMessage && response.operationMessage.length > 0) {
                 if (typeof showMessageCallback === 'function') {

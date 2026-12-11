@@ -283,7 +283,7 @@ function getTaskFullDetails(tasksDetails, taskId) {
         taskAuthorAvatarImgSrc: avatarSrc,
         taskAuthorName: authorName,
         task_type: tasksDetails.task_type,
-        lastMessageText: lastComment ? lastComment.commentBody : 'No messages yet',
+        lastMessageText: lastComment ? spotfixHideTechDataInHtml(lastComment.commentBody) : 'No messages yet',
         issueTitle: comments.length > 0 ? comments[0].issueTitle : 'No Title',
         issueComments: comments
             .sort((a, b) => {
