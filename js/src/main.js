@@ -3,7 +3,13 @@ let spotFixLastHandledSelectionRange = null;
 const SPOTFIX_DEBUG = false;
 const SPOTFIX_SHOW_DELAY = 1000;
 const SPOTFIX_WIDGET_WATCH_INTERVAL = 1000;
+// Time for a single-page site to render the new page after its address has changed
+const SPOTFIX_PAGE_CHANGE_RENDER_DELAY = 800;
 let spotFixWidgetContainer = null;
+// The widget instance that rendered the widget last
+let spotFixActiveWidget = null;
+// The page (normalized address) the highlights and the spots list were made for
+let spotFixWatchedPageUrl = null;
 
 
 if( document.readyState !== 'loading' ) {
@@ -59,6 +65,7 @@ function spotFixInit() {
     new SpotFixSourcesLoader();
     new CleanTalkWidgetDoboard({}, 'wrap');
     setInterval(spotFixRestoreDetachedWidget, SPOTFIX_WIDGET_WATCH_INTERVAL);
+    spotFixWatchPageChange();
     if(!spotfixStorage.getItem('spotfix_session_id')) {
         loadBotDetector();
     }
@@ -82,6 +89,42 @@ function spotFixInit() {
 
     checkUrl();
 
+}
+
+/**
+ * Single-page sites change the address without reloading and often reuse the same elements for another content.
+ * The highlights of the previous page must not stay on them: when the address changes, the highlights are removed,
+ * and the spots list or the opened spot is rendered again for the new page.
+ */
+function spotFixWatchPageChange() {
+    spotFixWatchedPageUrl = spotFixNormalizePageUrl(window.location.href);
+    const check = () => {
+        const pageUrl = spotFixNormalizePageUrl(window.location.href);
+        if (pageUrl === spotFixWatchedPageUrl) {
+            return;
+        }
+        spotFixWatchedPageUrl = pageUrl;
+        spotFixRemoveHighlights();
+        spotFixResetTooltipPin();
+        const widget = spotFixActiveWidget;
+        if (widget && ['all_issues', 'concrete_issue'].includes(widget.type_name) &&
+            document.querySelector('.doboard_task_widget-container')) {
+            // The new page content is rendered by the site after the address changes
+            setTimeout(() => widget.createWidgetElement(widget.type_name), SPOTFIX_PAGE_CHANGE_RENDER_DELAY);
+        }
+    };
+    ['pushState', 'replaceState'].forEach((method) => {
+        const original = history[method];
+        history[method] = function(...args) {
+            const result = original.apply(this, args);
+            check();
+            return result;
+        };
+    });
+    window.addEventListener('popstate', check);
+    window.addEventListener('hashchange', check);
+    // Addresses changed in other ways (e.g. a router that keeps its own reference to history.pushState)
+    setInterval(check, SPOTFIX_WIDGET_WATCH_INTERVAL);
 }
 
 function spotFixRestoreDetachedWidget() {

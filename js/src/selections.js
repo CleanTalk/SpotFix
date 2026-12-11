@@ -17,10 +17,28 @@ const SPOTFIX_WIDGET_ROOT_CLASS = 'doboard_task_widget';
 const SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE = 'data-spotfix-task-id';
 // Characters of the text around a text spot kept in its metadata
 const SPOTFIX_TEXT_CONTEXT_LENGTH = 32;
-// A spot without stored context is looked for on the whole page only if its text is at least this long
-const SPOTFIX_PAGE_SEARCH_MIN_LENGTH = 6;
-// Longer image addresses (e.g. inline data: images) are not stored
+// The closest part of that context: still matching when the text a bit farther from the spot was edited
+const SPOTFIX_TEXT_NEAR_CONTEXT_LENGTH = 8;
+// A spot without stored context (or an element spot) is looked for on the whole page only if its text is
+// at least this long: a short text may occur once on the page by chance, in an unrelated place
+const SPOTFIX_PAGE_SEARCH_MIN_LENGTH = 20;
+// A shorter text without context is looked for on the whole page only in an element whose path ends the same way
+// (see spotFixIsPathTailMatching); a text shorter than this is never looked for on the whole page
+const SPOTFIX_PAGE_SEARCH_SHORT_LENGTH = 6;
+// The number of the last path indexes that must match
+const SPOTFIX_PATH_TAIL_LENGTH = 1;
+// The largest index of a node path step (a sanity limit for the stored metadata)
+const SPOTFIX_NODE_PATH_MAX_INDEX = 100000;
+// Longer image addresses are not stored
 const SPOTFIX_IMAGE_URL_MAX_LENGTH = 2048;
+// Query parameters of signed (temporary access) links: S3, CloudFront, Google Cloud Storage, Azure SAS, tokens.
+// They are removed from a stored image address, so the spot metadata never gives access to a private image.
+const SPOTFIX_URL_SECRET_PARAM = new RegExp('^(x-amz-.*|x-goog-.*|signature|key-pair-id|policy|expires|' +
+    'googleaccessid|awsaccesskeyid|ossaccesskeyid|sig|se|sp|sv|sr|ss|srt|st|spr|skoid|sktid|skt|ske|sks|skv|' +
+    'token|access_token|auth|authorization|jwt|hmac)$', 'i');
+// The text the widget's tooltip added to element spots stored by the old code (textContent with the tooltip)
+const SPOTFIX_LEGACY_TOOLTIP_TEXT =
+    /(This issue already fixed\.|We are already working on this issue\.)\s*You can see history\s*Here/g;
 // Elements whose text is not a page content, or where a highlight <span> cannot be inserted
 const SPOTFIX_NON_CONTENT_TAGS = [
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP',
@@ -84,6 +102,11 @@ function spotFixGetSelectedData(selection) {
         spotFixDebugLog('`spotFixGetSelectedData` skip: Selection is too broad');
         return null;
     }
+    // The widget and the tooltips of highlights are not the page content: a spot there could not be found again
+    if (spotFixIsWidgetNode(commonNode)) {
+        spotFixDebugLog('`spotFixGetSelectedData` skip: Selection is inside the widget');
+        return null;
+    }
 
     // if (range.startContainer !== range.endContainer) { spotFixDebugLog('`spotFixGetSelectedData` skip by `Selection within several tags nodes`'); return null; }
 
@@ -101,6 +124,7 @@ function spotFixGetSelectedData(selection) {
     let imageUrl = '';
     let textPrefix = '';
     let textSuffix = '';
+    let elementTags = '';
 
     switch (selectionType) {
         case SPOTFIX_SELECTION_TYPE_TEXT: {
@@ -137,11 +161,8 @@ function spotFixGetSelectedData(selection) {
             const selectedImage = spotFixGetSelectedImage(selection);
             selectedText = spotFixGetImageLabel(selectedImage);
             nodePath = spotFixCalculateNodePath(selectedImage);
-            // The image address: finds the image when the content has moved
-            imageUrl = selectedImage.src || selectedImage.currentSrc || '';
-            if (imageUrl.length > SPOTFIX_IMAGE_URL_MAX_LENGTH) {
-                imageUrl = '';
-            }
+            // The image address (without access tokens): finds the image when the content has moved
+            imageUrl = spotFixCleanImageUrl(selectedImage.currentSrc || selectedImage.src || '');
             // For images, positions represent the image element position in parent
             startSelectPosition = Array.from(imgElement.parentNode.children).indexOf(imgElement);
             endSelectPosition = startSelectPosition + 1;
@@ -155,6 +176,9 @@ function spotFixGetSelectedData(selection) {
             }
             // Without the widget's tooltips: the same text spotFixIsSpotElement compares
             selectedText = spotFixGetTextNodes(element).map((node) => node.data).join('');
+            // The tags of the element and its children: tells the element from another one at the same path
+            // (an element without text cannot be checked by the text)
+            elementTags = spotFixGetElementTags(element);
             nodePath = spotFixCalculateNodePath(element);
             // For elements, positions represent the element's position in parent
             startSelectPosition = Array.from(element.parentNode.children).indexOf(element);
@@ -177,6 +201,9 @@ function spotFixGetSelectedData(selection) {
     if (selectionType === SPOTFIX_SELECTION_TYPE_TEXT) {
         selectedData.textPrefix = textPrefix;
         selectedData.textSuffix = textSuffix;
+    }
+    if (selectionType === SPOTFIX_SELECTION_TYPE_ELEMENT) {
+        selectedData.elementTags = elementTags;
     }
     return selectedData;
 }
@@ -201,6 +228,21 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
     }
 
     if (spotsToBeHighlighted.length === 0) return;
+
+    // One task is highlighted once: a spot passed twice, or already highlighted, must not be wrapped twice
+    const seenTasks = new Set();
+    spotsToBeHighlighted = spotsToBeHighlighted.filter((spot) => {
+        if (spot?.taskId === undefined || spot?.taskId === null || spot?.taskId === '') {
+            return true;
+        }
+        const taskId = String(spot.taskId);
+        if (seenTasks.has(taskId) ||
+            document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(taskId)}"]`)) {
+            return false;
+        }
+        seenTasks.add(taskId);
+        return true;
+    });
 
     // Every spot is located and highlighted on its own: several spots in one element are all shown
     spotsToBeHighlighted.forEach((spot) => {
@@ -299,27 +341,162 @@ function spotFixLocateSpot(spot) {
         return image ? {type: SPOTFIX_SELECTION_TYPE_IMG, element: image} : null;
     }
 
-    case SPOTFIX_SELECTION_TYPE_ELEMENT:
-        return element && spotFixIsSpotElement(spot, element) ? {type: SPOTFIX_SELECTION_TYPE_ELEMENT, element} : null;
+    case SPOTFIX_SELECTION_TYPE_ELEMENT: {
+        const found = element && spotFixIsSpotElement(spot, element) ? element : spotFixFindSpotElement(spot);
+        return found ? {type: SPOTFIX_SELECTION_TYPE_ELEMENT, element: found} : null;
+    }
     }
     return null;
 }
 
 /**
+ * Is the spot of the current page lost: its content was changed, deleted or moved to another URL.
+ * Spots without a selection type (they are never highlighted) are checked by the path only.
+ * @param {object} meta Spot metadata
+ * @return {boolean}
+ */
+function spotFixIsSpotLost(meta) {
+    if (!meta || !meta.nodePath || !spotFixIsCurrentPageUrl(meta.pageURL)) {
+        return false;
+    }
+    if (!meta.selectionType) {
+        return !spotFixRetrieveNodeFromPath(meta.nodePath);
+    }
+    try {
+        return !spotFixLocateSpot(meta);
+    } catch (e) {
+        return true;
+    }
+}
+
+/**
+ * Tags of the element and of its children as they are without highlights, e.g. "DIV>HR,BR,HR"
+ * @param {Element} element
+ * @return {string}
+ */
+function spotFixGetElementTags(element) {
+    return element.tagName + '>' + spotFixGetCleanChildren(element).map((child) => child.tagName).join(',');
+}
+
+/**
+ * Text with whitespace collapsed
+ * @param {string} text
+ * @return {string}
+ */
+function spotFixCollapseText(text) {
+    return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The text an element spot is compared by: collapsed, without the tooltip text stored by the old code
+ * @param {object} spot
+ * @return {string}
+ */
+function spotFixGetElementSpotText(spot) {
+    if (typeof spot.selectedText !== 'string') {
+        return '';
+    }
+    return spotFixCollapseText(spotFixCollapseText(spot.selectedText).replace(SPOTFIX_LEGACY_TOOLTIP_TEXT, ''));
+}
+
+/**
+ * Find the element of an element spot on the whole page by its text. Used only when it is unambiguous:
+ * one element has this text, or the elements that have it are nested in one another (wrappers around the content)
+ * and only one of them is as deep as the stored path.
+ * @param {object} spot
+ * @return {Element|null}
+ */
+function spotFixFindSpotElement(spot) {
+    if (!document.body) {
+        return null;
+    }
+    const spotText = spotFixGetElementSpotText(spot);
+    if (spotText.length < SPOTFIX_PAGE_SEARCH_MIN_LENGTH) {
+        return spotFixFindSpotElementByTags(spot);
+    }
+    const candidates = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+        acceptNode(node) {
+            if (
+                !spotFixCanHoldHighlight(node) ||
+                node.classList.contains(SPOTFIX_WIDGET_ROOT_CLASS) ||
+                node.classList.contains(SPOTFIX_HIGHLIGHT_TOOLTIP_CLASS)
+            ) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            if (spotFixIsHighlightWrapper(node)) {
+                return NodeFilter.FILTER_SKIP;
+            }
+            // Cheap check first: the element text (tooltips included) must contain the spot text
+            return spotFixCollapseText(node.textContent).includes(spotText) ?
+                NodeFilter.FILTER_ACCEPT :
+                NodeFilter.FILTER_REJECT;
+        },
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+        if (node.childNodes.length > 1 && spotFixIsSpotElement(spot, node)) {
+            candidates.push(node);
+        }
+    }
+    if (candidates.length === 1) {
+        return candidates[0];
+    }
+    const nested = candidates.every((item, i) => i === 0 || candidates[i - 1].contains(item));
+    if (candidates.length === 0 || !nested) {
+        return null;
+    }
+    const sameDepth = candidates.filter((item) => spotFixCalculateNodePath(item).length === spot.nodePath.length);
+    return sameDepth.length === 1 ? sameDepth[0] : null;
+}
+
+/**
+ * Find an element spot with a short or empty text (e.g. a block of <hr>s) by the stored tags of the element
+ * and its children. Like a short text spot, it is trusted only if one element on the page matches
+ * and it stands where the spot element stood (see spotFixIsPathTailMatching).
+ * @param {object} spot
+ * @return {Element|null}
+ */
+function spotFixFindSpotElementByTags(spot) {
+    if (typeof spot.elementTags !== 'string' || spot.elementTags === '') {
+        return null;
+    }
+    const tagName = spot.elementTags.split('>')[0];
+    const candidates = Array.from(document.body.getElementsByTagName(tagName)).filter((element) =>
+        !spotFixIsWidgetNode(element) && spotFixIsSpotElement(spot, element));
+    if (candidates.length !== 1) {
+        return null;
+    }
+    return spotFixIsPathTailMatching(spotFixCalculateNodePath(candidates[0]), spot.nodePath) ? candidates[0] : null;
+}
+
+/**
  * Is the element of nodePath still the element of the spot: its text is the stored one.
  * The text is compared without the widget's tooltips and with whitespace collapsed;
- * spots stored without a text are checked by the path only, as before.
+ * a spot stored with an empty text (an element without text, e.g. <hr>s) needs an element without text;
+ * spots stored without a text field are checked by the path only, as before.
  * @param {object} spot
  * @param {Element} element
  * @return {boolean}
  */
 function spotFixIsSpotElement(spot, element) {
-    if (typeof spot.selectedText !== 'string' || spot.selectedText.trim() === '') {
+    // An element spot is created only on an element with several child nodes
+    if (element.childNodes.length <= 1) {
+        return false;
+    }
+    if (typeof spot.elementTags === 'string' && spot.elementTags !== '' &&
+        spot.elementTags !== spotFixGetElementTags(element)) {
+        return false;
+    }
+    if (typeof spot.selectedText !== 'string') {
         return true;
     }
-    const collapse = (text) => text.replace(/\s+/g, ' ').trim();
-    const elementText = spotFixGetTextNodes(element).map((node) => node.data).join('');
-    return collapse(elementText) === collapse(spot.selectedText);
+    const elementText = spotFixCollapseText(spotFixGetTextNodes(element).map((node) => node.data).join(''));
+    if (spot.selectedText.trim() === '') {
+        return elementText === '';
+    }
+    // Element spots stored by the old code may contain the text of a highlight tooltip
+    return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
 }
 
 /**
@@ -357,7 +534,64 @@ function spotFixLocateText(spot, element) {
     if (index === -1) {
         return null;
     }
+    // A short text without context may occur once on the page by chance: it is trusted only in an element
+    // that stands where the spot element stood (same depth, same last indexes; content added above changes
+    // only the upper part of the path)
+    const hasContext = !!(spot.textPrefix || spot.textSuffix);
+    if (!hasContext && quote.trim().length < SPOTFIX_PAGE_SEARCH_MIN_LENGTH) {
+        const anchor = spotFixGetTextRangeAnchor(pageTextNodes, index, index + quote.length);
+        if (!anchor || !spotFixIsPathTailMatching(spotFixCalculateNodePath(anchor), spot.nodePath)) {
+            return null;
+        }
+    }
     return {type: SPOTFIX_SELECTION_TYPE_TEXT, textNodes: pageTextNodes, start: index, end: index + quote.length};
+}
+
+/**
+ * The page element the [start, end) part of the joined text is in (as spotFixGetSelectedData anchors a selection)
+ * @param {Text[]} textNodes
+ * @param {int} start
+ * @param {int} end
+ * @return {Element|null}
+ */
+function spotFixGetTextRangeAnchor(textNodes, start, end) {
+    let position = 0;
+    let first = null;
+    let last = null;
+    for (const node of textNodes) {
+        const nodeStart = position;
+        position += node.data.length;
+        if (position <= start || nodeStart >= end) {
+            continue;
+        }
+        first = first || node;
+        last = node;
+    }
+    if (!first) {
+        return null;
+    }
+    const range = document.createRange();
+    range.setStartBefore(first);
+    range.setEndAfter(last);
+    let common = range.commonAncestorContainer;
+    if (first === last) {
+        common = first.parentNode;
+    }
+    return spotFixGetAnchorElement(common);
+}
+
+/**
+ * Do two node paths have the same depth and the same last indexes
+ * @param {int[]} path
+ * @param {int[]} storedPath
+ * @return {boolean}
+ */
+function spotFixIsPathTailMatching(path, storedPath) {
+    if (!Array.isArray(path) || !Array.isArray(storedPath) || path.length !== storedPath.length) {
+        return false;
+    }
+    const tail = Math.min(SPOTFIX_PATH_TAIL_LENGTH, path.length);
+    return path.slice(-tail).every((index, i) => index === storedPath[storedPath.length - tail + i]);
 }
 
 /**
@@ -452,6 +686,7 @@ const spotFixTooltipSpotLength = new WeakMap();
 // Delay before the tooltip hides: the pointer can cross the gap between the text and the tooltip to click "Here"
 const SPOTFIX_TOOLTIP_HIDE_DELAY = 300;
 const SPOTFIX_TOOLTIP_VISIBLE_CLASS = 'doboard_task_widget-text_selection_tooltip--visible';
+const SPOTFIX_TOOLTIP_MULTILINE_CLASS = 'doboard_task_widget-text_selection_tooltip--multiline';
 let spotFixTooltipHoverReady = false;
 let spotFixTooltipHideTimer = null;
 // The tooltip of the spot the widget has scrolled to stays until another spot is hovered.
@@ -480,8 +715,20 @@ function spotFixShowTooltip(tooltip, pinTaskId = null) {
         }
     });
     if (tooltip) {
+        // A highlight broken into several lines: the tooltip is put over the start of the text,
+        // not in the middle of the box between the first and the last line
+        const owner = tooltip.parentElement;
+        tooltip.classList.toggle(SPOTFIX_TOOLTIP_MULTILINE_CLASS, !!owner && owner.getClientRects().length > 1);
         tooltip.classList.add(SPOTFIX_TOOLTIP_VISIBLE_CLASS);
     }
+}
+
+/**
+ * Forget the spot the widget has scrolled to: its tooltip is not shown by itself any more (the widget is closed)
+ */
+function spotFixResetTooltipPin() {
+    spotFixTooltipPinned = null;
+    spotFixTooltipPinnedTaskId = null;
 }
 
 /**
@@ -597,7 +844,8 @@ function spotFixIsValidNodePath(nodePath) {
     if (nodePath.length === 0) return false;
 
     return nodePath.every(index => {
-        return Number.isInteger(index) && index >= 0 && index < 1000;
+        // Long lists, tables and feeds can have thousands of siblings
+        return Number.isInteger(index) && index >= 0 && index < SPOTFIX_NODE_PATH_MAX_INDEX;
     });
 }
 
@@ -873,7 +1121,14 @@ function spotFixFindQuote(text, quote, spot, insideAnchor) {
         if (!insideAnchor) {
             return -1;
         }
-    } else if (!insideAnchor && quote.trim().length < SPOTFIX_PAGE_SEARCH_MIN_LENGTH) {
+        // The context was edited on both sides. Inside the element of the path a single occurrence is accepted
+        // only if the text right next to it is still the stored one on one side: otherwise the path may point
+        // to another element with the same phrase (the right one is then looked for on the whole page)
+        const near = occurrences.filter((i) =>
+            spotFixIsPrefixMatching(text, i, prefix.slice(-SPOTFIX_TEXT_NEAR_CONTEXT_LENGTH)) ||
+            spotFixIsSuffixMatching(text, i + quote.length, suffix.slice(0, SPOTFIX_TEXT_NEAR_CONTEXT_LENGTH)));
+        return occurrences.length === 1 && near.length === 1 ? near[0] : -1;
+    } else if (!insideAnchor && quote.trim().length < SPOTFIX_PAGE_SEARCH_SHORT_LENGTH) {
         return -1;
     }
 
@@ -970,12 +1225,42 @@ function spotFixGetImageSources(image) {
     ['data-src', 'data-lazy-src'].forEach((attribute) => {
         const value = image.getAttribute(attribute);
         if (value) {
-            try {
-                sources.push(new URL(value, window.location.href).href);
-            } catch (e) {}
+            sources.push(value);
         }
     });
-    return sources.filter(Boolean);
+    return sources.map(spotFixCleanImageUrl).filter(Boolean);
+}
+
+/**
+ * Image address as it is stored with a spot: an absolute http(s) address without the access tokens of signed links,
+ * credentials and the hash. Other addresses (data:, blob:, too long ones) are not stored.
+ * @param {string} url
+ * @return {string}
+ */
+function spotFixCleanImageUrl(url) {
+    if (typeof url !== 'string' || url === '') {
+        return '';
+    }
+    try {
+        const parsed = new URL(url, window.location.href);
+        // data: images carry no tokens and are often the only way to identify an image without alt;
+        // blob: and other addresses live only in the current page session
+        if (parsed.protocol === 'data:') {
+            return url.length > SPOTFIX_IMAGE_URL_MAX_LENGTH ? '' : url;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return '';
+        }
+        parsed.username = '';
+        parsed.password = '';
+        parsed.hash = '';
+        Array.from(parsed.searchParams.keys())
+            .filter((key) => SPOTFIX_URL_SECRET_PARAM.test(key))
+            .forEach((key) => parsed.searchParams.delete(key));
+        return parsed.href.length > SPOTFIX_IMAGE_URL_MAX_LENGTH ? '' : parsed.href;
+    } catch (e) {
+        return '';
+    }
 }
 
 /**
@@ -990,14 +1275,15 @@ function spotFixIsSpotImage(spot, element) {
     if (!element || element.tagName !== 'IMG' || spotFixIsWidgetNode(element)) {
         return false;
     }
-    if (spot.imageUrl && spotFixGetImageSources(element).includes(spot.imageUrl)) {
+    const spotImageUrl = spotFixCleanImageUrl(spot.imageUrl);
+    if (spotImageUrl && spotFixGetImageSources(element).includes(spotImageUrl)) {
         return true;
     }
     if (!/^Image \([\s\S]*\)$/.test(spot.selectedText || '')) {
         return true;
     }
     const labelMatches = spotFixGetImageLabel(element) === spot.selectedText;
-    if (spot.imageUrl) {
+    if (spotImageUrl) {
         // The address has changed (e.g. a CDN parameter): trust a meaningful alt only
         return labelMatches && !!element.alt;
     }
@@ -1013,8 +1299,9 @@ function spotFixIsSpotImage(spot, element) {
 function spotFixFindSpotImage(spot) {
     const images = Array.from(document.images).filter((image) => !spotFixIsWidgetNode(image));
     let matches = [];
-    if (spot.imageUrl) {
-        matches = images.filter((image) => spotFixGetImageSources(image).includes(spot.imageUrl));
+    const spotImageUrl = spotFixCleanImageUrl(spot.imageUrl);
+    if (spotImageUrl) {
+        matches = images.filter((image) => spotFixGetImageSources(image).includes(spotImageUrl));
     }
     if (
         matches.length === 0 &&

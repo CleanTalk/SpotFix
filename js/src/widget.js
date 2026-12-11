@@ -853,6 +853,8 @@ class CleanTalkWidgetDoboard {
      * @return {HTMLElement} widget element
      */
     async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false) {
+        // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
+        spotFixActiveWidget = this;
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
@@ -1252,7 +1254,8 @@ class CleanTalkWidgetDoboard {
             const nowAI = Date.now();
             const currentSessionIdAI = spotfixStorage.getItem('spotfix_session_id') || '';
             const isSessionStateValidAI = (this.cachedSessionIdAI === currentSessionIdAI);
-            const isCacheValid = this.htmlCacheTimestamp && (nowAI - this.htmlCacheTimestamp < 60000) && isSessionStateValidAI;
+            const isCacheValid = this.htmlCacheTimestamp && (nowAI - this.htmlCacheTimestamp < 60000) &&
+                isSessionStateValidAI && this.cachedPageUrl === spotFixNormalizePageUrl(window.location.href);
 
             if (isCacheValid && this.cachedHTML && !this.nonRequesting) {
                 const issuesContainer = document.querySelector(".doboard_task_widget-all_issues-container");
@@ -1386,8 +1389,8 @@ class CleanTalkWidgetDoboard {
                         const hasUpdates = !!(notifications?.find(item => +item?.task_id === elTask?.taskId));
                         const isDone = elTask.taskStatus === 'DONE';
                         const meta = JSON.parse(elTask.taskMeta);
-                        const isNoRelevant = spotFixIsCurrentPageUrl(meta.pageURL) && meta.nodePath &&
-                            !spotFixRetrieveNodeFromPath(meta.nodePath) && !spotFixLocateSpot(meta);
+                        // Lost when the spot itself is not found, even if its path points to some element
+                        const isNoRelevant = spotFixIsSpotLost(meta);
                         const isTaskWithoutReference = !meta?.pageURL;
 
                         const elementBgCSSClass = isFinishedGroup
@@ -1534,6 +1537,8 @@ class CleanTalkWidgetDoboard {
                 this.cachedSpotsToBeHighlighted = spotsToBeHighlighted;
                 this.htmlCacheTimestamp = Date.now();
                 this.cachedSessionIdAI = spotfixStorage.getItem('spotfix_session_id') || '';
+                // The list depends on the page (spots of this page first, counters, "No longer relevant")
+                this.cachedPageUrl = spotFixNormalizePageUrl(window.location.href);
             }
 
             this.bindIssuesClick();
@@ -1866,10 +1871,7 @@ class CleanTalkWidgetDoboard {
             }
 
             if (meta && (isPageUrlString || issueLinkElement)) {
-                if (
-                    spotFixIsCurrentPageUrl(meta.pageURL) && meta.nodePath &&
-                    !spotFixRetrieveNodeFromPath(meta.nodePath) && !spotFixLocateSpot(meta)
-                ) {
+                if (spotFixIsSpotLost(meta)) {
                     templateVariables.taskFormattedPageUrl = `<span>The link to the content has been lost because the content was changed, deleted, or moved to another URL.</span>`;
                 } else if (meta?.pageURL) {
                     const safeUrl = this.escapeHtml(getSafeUrl(meta.pageURL));
@@ -2596,6 +2598,7 @@ class CleanTalkWidgetDoboard {
      */
     hide() {
         spotFixRemoveHighlights();
+        spotFixResetTooltipPin();
         this.createWidgetElement('wrap');
     }
 
