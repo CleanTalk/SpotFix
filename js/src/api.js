@@ -429,7 +429,17 @@ const getProjectDoboard = async (projectToken, accountId) => {
     return await spotfixApiCall(data, 'project_get', accountId);
 };
 
-const getReleaseVersion = async () => {
+// GitHub API is rate-limited, so the release version is requested once per page load
+let spotfixReleaseVersionPromise = null;
+
+const getReleaseVersion = () => {
+    if (!spotfixReleaseVersionPromise) {
+        spotfixReleaseVersionPromise = requestReleaseVersion();
+    }
+    return spotfixReleaseVersionPromise;
+};
+
+const requestReleaseVersion = async () => {
     try {
         const res = await fetch('https://api.github.com/repos/CleanTalk/SpotFix/tags');
         let data = await res.json();

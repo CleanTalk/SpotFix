@@ -677,7 +677,7 @@ class CleanTalkWidgetDoboard {
                         userEmail: userEmail,
                         userPassword: userPassword
                     })(this.registrationShowMessage);
-                    this.setUserMenuData();
+                    await this.setUserMenuData();
 
                     const submitButton = document.getElementById('doboard_task_widget-submit_button');
                     if (submitButton) {
@@ -886,7 +886,15 @@ class CleanTalkWidgetDoboard {
             templateVariables.userNameLoginBlock = 'Guest';
             if(userId) {
                 const usersList = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_USERS);
-                const user = usersList.find(user => +user?.user_id === +userId)
+                let user = usersList.find((item) => +item?.user_id === +userId);
+                // Right after login/registration the per-session DB is still empty: fetch the user
+                if (!user && !nonRequesting && spotfixStorage.getItem('spotfix_session_id')) {
+                    try {
+                        user = await getUserDetails(this.params);
+                    } catch (error) {
+                        console.warn('SpotFix: failed to load current user:', error?.message);
+                    }
+                }
                 templateVariables.userAvatarLoginBlock = user?.avatar?.s || SpotFixSVGLoader.getAsDataURI('iconGuestAvatarDark') || '';
                 templateVariables.userNameLoginBlock = user?.name || user?.email || 'Guest';
             }
@@ -944,6 +952,17 @@ class CleanTalkWidgetDoboard {
                 userName: 'Guest',
                 email: getSpotfixEmail() || '',
                 ...this.srcVariables};
+            // Show the cached user right away; fresh data from the server re-renders the menu later
+            const userMenuUserId = spotfixStorage.getItem('spotfix_user_id');
+            if (userMenuUserId && spotfixStorage.getItem('spotfix_session_id')) {
+                const cachedUsers = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_USERS);
+                const cachedUser = cachedUsers.find((item) => +item?.user_id === +userMenuUserId);
+                if (cachedUser) {
+                    templateVariables.userName = cachedUser.name || 'Guest';
+                    templateVariables.email = cachedUser.email || templateVariables.email;
+                    if (cachedUser?.avatar?.s) templateVariables.avatar = cachedUser.avatar.s;
+                }
+            }
             break;
         case 'spot_menu':
             templateName = 'spot_menu';
@@ -1498,8 +1517,12 @@ class CleanTalkWidgetDoboard {
 
             setToggleStatus(this);
 
-            const user = await getUserDetails(this.params, this.nonRequesting);
-            if(!this.nonRequesting) await getReleaseVersion();
+            // Local DB first; request the user from the server only if it is not cached yet
+            let user = await getUserDetails(this.params, true);
+            if (!user?.user_id && !this.nonRequesting && spotfixStorage.getItem('spotfix_session_id')) {
+                user = await getUserDetails(this.params);
+            }
+            if (!this.nonRequesting) this.refreshReleaseVersionInBackground();
             if (this.socket_type_name !== 'user_menu') {
                 return widgetContainer;
             }
@@ -1510,8 +1533,8 @@ class CleanTalkWidgetDoboard {
             templateVariables.spotfixVersion = userMenuSpotfixVersion || '';
 
             if(user){
-                templateVariables.userName = user.name || 'Guest';
-                templateVariables.email = user.email || getSpotfixEmail() || '';
+                templateVariables.userName = user.name || templateVariables.userName || 'Guest';
+                templateVariables.email = user.email || templateVariables.email || getSpotfixEmail() || '';
                 if(user?.avatar?.s) templateVariables.avatar = user?.avatar?.s;
             }
 
@@ -1588,7 +1611,7 @@ class CleanTalkWidgetDoboard {
                 break;
             }
 
-            if (!this.nonRequesting) await getReleaseVersion();
+            if (!this.nonRequesting) this.refreshReleaseVersionInBackground();
 
             let spotfixVersion = '';
             const spotMenuVersion = spotfixStorage.getItem('spotfix_app_version') || SPOTFIX_VERSION;
@@ -2923,6 +2946,18 @@ class CleanTalkWidgetDoboard {
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+    }
+
+    /**
+     * Request the release version without blocking rendering, then update the menu footer if it is shown
+     */
+    refreshReleaseVersionInBackground() {
+        getReleaseVersion().then(() => {
+            const version = spotfixStorage.getItem('spotfix_app_version') || SPOTFIX_VERSION;
+            document.querySelectorAll('.doboard_task_widget-menu-version').forEach((element) => {
+                element.textContent = version ? `Spotfix version ${version}.` : '';
+            });
+        }).catch(() => {});
     }
 
     /**
