@@ -1,3 +1,10 @@
+// Pending user_get request of the current user, shared by everyone who needs it at the same time
+let spotfixCurrentUserRequest = null;
+// When the current user was last received from user_get
+let spotfixCurrentUserReceivedAt = 0;
+// Cached user data younger than this is not re-requested in the background
+const SPOTFIX_CURRENT_USER_FRESH_TIME = 10 * 1000;
+
 /**
  * Widget class to create a task widget
  */
@@ -903,7 +910,7 @@ class CleanTalkWidgetDoboard {
                 // Right after login/registration the per-session DB is still empty: fetch the user
                 if (!user && !nonRequesting && spotfixStorage.getItem('spotfix_session_id')) {
                     try {
-                        user = await getUserDetails(this.params);
+                        user = await this.requestCurrentUser();
                     } catch (error) {
                         console.warn('SpotFix: failed to load current user:', error?.message);
                     }
@@ -974,6 +981,9 @@ class CleanTalkWidgetDoboard {
                     templateVariables.userName = cachedUser.name || 'Guest';
                     templateVariables.email = cachedUser.email || templateVariables.email;
                     if (cachedUser?.avatar?.s) templateVariables.avatar = cachedUser.avatar.s;
+                } else if (!nonRequesting) {
+                    // The user is being loaded from user_get: do not flash "Guest" until it comes
+                    templateVariables.userName = '';
                 }
             }
             break;
@@ -1530,10 +1540,19 @@ class CleanTalkWidgetDoboard {
 
             setToggleStatus(this);
 
-            // Local DB first; request the user from the server only if it is not cached yet
+            // The user is taken from the local DB. If it is not there yet, wait for user_get;
+            // otherwise render the cached data now and refresh it from user_get in the background.
             let user = await getUserDetails(this.params, true);
-            if (!user?.user_id && !this.nonRequesting && spotfixStorage.getItem('spotfix_session_id')) {
-                user = await getUserDetails(this.params);
+            const userIsCached = !!user?.user_id;
+            const canRequestUser = !this.nonRequesting &&
+                !!spotfixStorage.getItem('spotfix_session_id') &&
+                !!spotfixStorage.getItem('spotfix_user_id');
+            if (!userIsCached && canRequestUser) {
+                try {
+                    user = await this.requestCurrentUser();
+                } catch (error) {
+                    console.warn('SpotFix: failed to load current user:', error?.message);
+                }
             }
             if (!this.nonRequesting) this.refreshReleaseVersionInBackground();
             if (this.socket_type_name !== 'user_menu') {
@@ -1550,8 +1569,12 @@ class CleanTalkWidgetDoboard {
                 templateVariables.email = user.email || templateVariables.email || getSpotfixEmail() || '';
                 if(user?.avatar?.s) templateVariables.avatar = user?.avatar?.s;
             }
+            // The name could be left empty while user_get was loading; if it failed, show Guest
+            if (!templateVariables.userName) templateVariables.userName = 'Guest';
 
             widgetContainer.innerHTML = this.loadTemplate('user_menu', templateVariables);
+
+            if (userIsCached && canRequestUser) this.refreshUserMenuUserInBackground();
 
             const buttonLeft = document.getElementById('spotfix_widget-task-menu_left');
             const buttonRight = document.getElementById('spotfix_widget-task-menu_right');
@@ -2983,50 +3006,76 @@ class CleanTalkWidgetDoboard {
     }
 
     /**
-     * Set user menu data with current user information
+     * Request the current user from user_get. Callers that come at the same time share one request.
+     * @return {Promise<Object|undefined>} user record, saved to the local DB as well
+     */
+    requestCurrentUser() {
+        if (!spotfixCurrentUserRequest) {
+            spotfixCurrentUserRequest = getUserDetails(this.params)
+                .then((user) => {
+                    if (user?.user_id) spotfixCurrentUserReceivedAt = Date.now();
+                    return user;
+                })
+                .finally(() => {
+                    spotfixCurrentUserRequest = null;
+                });
+        }
+        return spotfixCurrentUserRequest;
+    }
+
+    /**
+     * Request the current user from user_get without blocking rendering,
+     * then update the user menu header if it is still shown for the same user
+     */
+    refreshUserMenuUserInBackground() {
+        // The user has just been received (e.g. right after login): the cached data is fresh
+        if (Date.now() - spotfixCurrentUserReceivedAt < SPOTFIX_CURRENT_USER_FRESH_TIME) return;
+
+        const userId = spotfixStorage.getItem('spotfix_user_id');
+        this.requestCurrentUser().then((user) => {
+            if (!user?.user_id || spotfixStorage.getItem('spotfix_user_id') !== userId) return;
+            this.updateUserMenuHeader(user);
+        }).catch((error) => {
+            console.warn('SpotFix: failed to refresh current user:', error?.message);
+        });
+    }
+
+    /**
+     * Put fresh user data from user_get into the user menu header, if the menu is shown.
+     * A field the user does not have is shown as the placeholder, the same as on the first render.
+     * @param {Object} user user record from user_get
+     */
+    updateUserMenuHeader(user) {
+        const header = document.querySelector('.doboard_task_widget-user_menu-header');
+        if (!header) return;
+
+        const nameElement = header.querySelector('#spotfix_user-menu_name');
+        const emailElement = header.querySelector('#spotfix_user-menu_email');
+        const avatarElement = header.querySelector('.doboard_task_widget-user_menu-header-avatar');
+
+        if (nameElement) nameElement.textContent = user.name || 'Guest';
+        if (emailElement) emailElement.textContent = user.email || getSpotfixEmail() || '';
+        if (avatarElement) {
+            const avatar = user?.avatar?.s || SpotFixSVGLoader.getAsDataURI('iconAvatar');
+            if (avatarElement.getAttribute('src') !== avatar) avatarElement.src = avatar;
+        }
+    }
+
+    /**
+     * Load the current user after login/registration (it fills the local DB) and show it in the user menu.
+     * If the request fails, the menu keeps what it already shows.
      */
     async setUserMenuData() {
-        const params = this.params;
+        if (!spotfixStorage.getItem('spotfix_session_id')) return;
 
-        // Get user data
-        let userData = null;
-        if (spotfixStorage.getItem('spotfix_session_id')) {
-            try {
-                userData = await getUserDetails(params);
-            } catch (error) {
-                console.error('Error fetching user details:', error);
-            }
+        const userId = spotfixStorage.getItem('spotfix_user_id');
+        let user = null;
+        try {
+            user = await this.requestCurrentUser();
+        } catch (error) {
+            console.warn('SpotFix: failed to load current user:', error?.message);
         }
-
-        // Update user menu header
-        const userNameElement = document.querySelector('.doboard_task_widget-user_menu-header span[style*="font-size: 16px"]');
-        const emailElement = document.querySelector('.doboard_task_widget-user_menu-header span[style*="font-size: 12px"]');
-        const avatarElement = document.querySelector('.doboard_task_widget-user_menu-header-avatar');
-
-        if (userNameElement) {
-            if (userData && userData.name) {
-                userNameElement.innerText = userData.name;
-            } else {
-                userNameElement.innerText = 'Guest';
-            }
-        }
-
-        if (emailElement) {
-            if (userData && userData.email) {
-                emailElement.innerText = userData.email;
-            } else {
-                const email = getSpotfixEmail() || '';
-                emailElement.innerText = email.includes('spotfix_') ? '' : email;
-            }
-        }
-
-        if (avatarElement) {
-            if (userData && userData.avatar && userData.avatar.s) {
-                avatarElement.src = userData.avatar.s;
-            } else {
-                // Reset to default avatar or remove src
-                avatarElement.src = '';
-            }
-        }
+        if (!user?.user_id || spotfixStorage.getItem('spotfix_user_id') !== userId) return;
+        this.updateUserMenuHeader(user);
     }
 }

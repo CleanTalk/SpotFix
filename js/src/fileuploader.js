@@ -1,4 +1,50 @@
 /**
+ * dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read.
+ * The screenshot is not affected, so these messages are muted while a render runs.
+ * Renders can overlap (automatic capture and the screenshot button), so the filter is shared
+ * and reference-counted: the original console.error comes back when the last render settles.
+ */
+const spotfixDomToImageConsoleFilter = {
+    activeRenders: 0,
+    originalConsoleError: null,
+    filteredConsoleError: null,
+
+    /**
+     * Turn the filter on for one render
+     * @return {Function} release callback; calling it more than once has no effect
+     */
+    acquire() {
+        if (this.activeRenders === 0) {
+            const originalConsoleError = console.error;
+            this.originalConsoleError = originalConsoleError;
+            this.filteredConsoleError = function(...args) {
+                if (typeof args[0] === 'string' && args[0].startsWith('domtoimage: Error while reading CSS rules')) {
+                    return;
+                }
+                return originalConsoleError.apply(console, args);
+            };
+            console.error = this.filteredConsoleError;
+        }
+        this.activeRenders++;
+
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            this.activeRenders--;
+            if (this.activeRenders === 0) {
+                // Do not overwrite a logger that someone else installed after us
+                if (console.error === this.filteredConsoleError) {
+                    console.error = this.originalConsoleError;
+                }
+                this.originalConsoleError = null;
+                this.filteredConsoleError = null;
+            }
+        };
+    },
+};
+
+/**
  * File uploader handler for managing file attachments with validation and upload capabilities
  */
 class FileUploader {
@@ -454,19 +500,8 @@ class FileUploader {
         const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
 
         if (domtoimageLib) {
-            // dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read.
-            // The screenshot is not affected, so these messages are muted while it renders.
-            const originalConsoleError = console.error;
-            const filteredConsoleError = function(...args) {
-                if (typeof args[0] === 'string' && args[0].startsWith('domtoimage: Error while reading CSS rules')) {
-                    return;
-                }
-                return originalConsoleError.apply(console, args);
-            };
-            console.error = filteredConsoleError;
-            const restoreConsoleError = () => {
-                if (console.error === filteredConsoleError) console.error = originalConsoleError;
-            };
+            const releaseConsoleFilter = spotfixDomToImageConsoleFilter.acquire();
+            let renderStarted = false;
 
             try {
                 const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
@@ -483,8 +518,9 @@ class FileUploader {
                         return true;
                     }
                 }));
-                // The render may outlive the timeout below, so the filter is removed only when it really ends.
-                renderPromise.then(restoreConsoleError, restoreConsoleError);
+                // The render may outlive the timeout below, so the filter is released only when it really ends.
+                renderStarted = true;
+                Promise.resolve(renderPromise).then(releaseConsoleFilter, releaseConsoleFilter);
 
                 const timeoutPromise = new Promise((_, reject) => {
                     setTimeout(() => reject(new Error('Timeout: dom-to-image. CORS')), 8000);
@@ -497,6 +533,8 @@ class FileUploader {
                 }
 
             } catch (error) {
+                // The render failed before it started: nothing else will release the filter
+                if (!renderStarted) releaseConsoleFilter();
                 if (showError) {
                     if (typeof this.showErrorNotification === 'function') {
                         this.showErrorNotification('Unable to take a screenshot due to the site\'s security settings (CORS).');
