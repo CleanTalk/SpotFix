@@ -670,9 +670,8 @@ function spotfixHideTechDataInHtml(html) {
         wrapper.appendChild(wrapper.nextSibling);
     }
 
-    const container = document.createElement('div');
-    container.appendChild(root);
-    return container.innerHTML;
+    // Serialize from the inert template: nodes never enter the live document here
+    return template.innerHTML;
 }
 
 /**
@@ -681,8 +680,10 @@ function spotfixHideTechDataInHtml(html) {
  * @return {boolean}
  */
 function spotfixIsOnlyHiddenContent(html) {
-    const container = document.createElement('div');
-    container.innerHTML = html || '';
+    // An inert template: images and handlers in the comment are not loaded or run here
+    const template = document.createElement('template');
+    template.innerHTML = html || '';
+    const container = template.content;
     container.querySelectorAll('[style]').forEach((el) => {
         if (el.style.display === 'none') el.remove();
     });

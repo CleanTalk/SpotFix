@@ -2985,8 +2985,13 @@ class CleanTalkWidgetDoboard {
      * @param {string} fileName - The file name
      */
     downloadFile(fileUrl, fileName) {
+        // Only http(s) and similar URLs: a "javascript:" URL would run on link.click()
+        const safeUrl = getSafeUrl(fileUrl);
+        if (safeUrl === '#') {
+            return;
+        }
         const link = document.createElement('a');
-        link.href = fileUrl;
+        link.href = safeUrl;
         link.download = fileName;
         document.body.appendChild(link);
         link.click();

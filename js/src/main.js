@@ -283,7 +283,9 @@ function getTaskFullDetails(tasksDetails, taskId) {
         taskAuthorAvatarImgSrc: avatarSrc,
         taskAuthorName: authorName,
         task_type: tasksDetails.task_type,
-        lastMessageText: lastComment ? spotfixHideTechDataInHtml(lastComment.commentBody) : 'No messages yet',
+        lastMessageText: lastComment ?
+            spotfixHideTechDataInHtml(spotfixSanitizeUserHtml(lastComment.commentBody)) :
+            'No messages yet',
         issueTitle: comments.length > 0 ? comments[0].issueTitle : 'No Title',
         issueComments: comments
             .sort((a, b) => {
@@ -303,7 +305,7 @@ function getTaskFullDetails(tasksDetails, taskId) {
                 return {
                     commentAuthorAvatarSrc: getAvatarSrc(author),
                     commentAuthorName: getAuthorName(author),
-                    commentBody: comment.commentBody,
+                    commentBody: spotfixSanitizeUserHtml(comment.commentBody),
                     commentDate: date,
                     commentId: comment.commentId,
                     commentTime: time,
@@ -402,6 +404,12 @@ async function checkIfTasksHasSiteOwnerUpdates(allTasksData, params) {
     return result;
 }
 
+const SPOTFIX_KSES_URL_ATTRS = ['href', 'src', 'data-attachment-url'];
+const SPOTFIX_SAFE_LINK_SCHEMES = ['http', 'https', 'mailto', 'tel'];
+const SPOTFIX_SAFE_SRC_SCHEMES = ['http', 'https', 'blob'];
+// CSS properties that let user content leave its place and cover the page or the widget
+const SPOTFIX_USER_STYLE_DENYLIST = ['position', 'z-index', 'inset', 'top', 'right', 'bottom', 'left'];
+
 /**
  * Sanitize HTML
  * @param {*} html
@@ -453,39 +461,101 @@ function ksesFilter(html, options = false) {
         allowedTags = { ...allowedTags, br: false };
     }
 
+    // Content written by users (comments) must not contain form controls, ids or data attributes:
+    // they could imitate widget forms or be picked up by the widget's own selectors
+    const isUserContent = !!(options && options.userContent);
+    if (isUserContent) {
+        allowedTags = {...allowedTags, input: false, label: false, textarea: false, button: false};
+    }
+
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
     function clean(node) {
         if (node.nodeType === Node.ELEMENT_NODE) {
             const tag = node.tagName.toLowerCase();
 
-            if (options) {
-                if (!allowedTags[tag]) {
-                    if (tag === 'img' && options.template === 'list_issues' && options.imgFilter) {
-                        const src = node.getAttribute('src') || '';
-                        const alt = node.getAttribute('alt') || '[image]';
-                        const link = doc.createElement('a');
-                        link.href = src;
-                        link.target = '_blank';
-                        link.textContent = alt;
-                        node.parentNode.insertBefore(link, node);
-                    }
-                    node.remove();
-                    return;
-                }
+            if (!allowedTags[tag]) {
+                node.remove();
+                return;
             }
 
             [...node.attributes].forEach(attr => {
                 const attrName = attr.name.toLowerCase();
+                const isUrlAttr = SPOTFIX_KSES_URL_ATTRS.includes(attrName);
                 if (!allowedAttrs[tag]?.includes(attrName) ||
                     attrName.startsWith('on') || // Remove event handlers
-                    attr.value.toLowerCase().includes('javascript:')) {
+                    spotfixNormalizeAttrValue(attr.value).includes('javascript:') ||
+                    (isUrlAttr && !spotfixIsSafeAttrUrl(attr.value, attrName === 'src')) ||
+                    (isUserContent && (attrName === 'id' || attrName.startsWith('data-')))) {
                     node.removeAttribute(attr.name);
                 }
             });
+
+            if (isUserContent && node.hasAttribute('style')) {
+                spotfixStripUnsafeUserStyles(node);
+            }
         }
         [...node.childNodes].forEach(clean);
     }
     [...doc.body.childNodes].forEach(clean);
     return doc.body.innerHTML;
+}
+
+/**
+ * Lowercase an attribute value and drop whitespace and control characters:
+ * browsers ignore them inside URLs, so "java&#9;script:" still runs as "javascript:"
+ * @param {string} value
+ * @return {string}
+ */
+function spotfixNormalizeAttrValue(value) {
+    // eslint-disable-next-line no-control-regex
+    return String(value || '').replace(/[\u0000- \u007f-\u009f]/g, '').toLowerCase();
+}
+
+/**
+ * Whether a URL attribute value is safe: relative URLs and a short list of schemes only
+ * @param {string} value
+ * @param {boolean} isImageSrc - images may also use data:image/ URLs
+ * @return {boolean}
+ */
+function spotfixIsSafeAttrUrl(value, isImageSrc) {
+    const normalized = spotfixNormalizeAttrValue(value);
+    const schemeMatch = normalized.match(/^([a-z][a-z0-9+.-]*):/);
+    if (!schemeMatch) {
+        return true; // relative URL, anchor or empty value
+    }
+    const scheme = schemeMatch[1];
+    if (isImageSrc) {
+        return SPOTFIX_SAFE_SRC_SCHEMES.includes(scheme) || normalized.startsWith('data:image/');
+    }
+    return SPOTFIX_SAFE_LINK_SCHEMES.includes(scheme);
+}
+
+/**
+ * Remove positioning from the inline style of user content
+ * @param {HTMLElement} node
+ */
+function spotfixStripUnsafeUserStyles(node) {
+    const style = node.style;
+    if (!style) {
+        node.removeAttribute('style');
+        return;
+    }
+    const hasUnsafe = SPOTFIX_USER_STYLE_DENYLIST.some((prop) => style.getPropertyValue(prop) !== '');
+    if (!hasUnsafe) {
+        return;
+    }
+    SPOTFIX_USER_STYLE_DENYLIST.forEach((prop) => style.removeProperty(prop));
+    if (!node.getAttribute('style').trim()) {
+        node.removeAttribute('style');
+    }
+}
+
+/**
+ * Sanitize HTML written by users (comment bodies) before any other processing
+ * @param {string} html
+ * @return {string}
+ */
+function spotfixSanitizeUserHtml(html) {
+    return ksesFilter(String(html || ''), {userContent: true});
 }
