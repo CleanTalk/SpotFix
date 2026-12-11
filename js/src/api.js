@@ -429,13 +429,26 @@ const getProjectDoboard = async (projectToken, accountId) => {
     return await spotfixApiCall(data, 'project_get', accountId);
 };
 
-// GitHub API is rate-limited, so the release version is requested once per page load
+// GitHub API is rate-limited, so a received release version is requested once per page load.
+// A failed request is not cached: it may be retried, but not more often than once a minute.
+const SPOTFIX_RELEASE_VERSION_RETRY_DELAY = 60 * 1000;
 let spotfixReleaseVersionPromise = null;
+let spotfixReleaseVersionFailedAt = 0;
 
 const getReleaseVersion = () => {
-    if (!spotfixReleaseVersionPromise) {
-        spotfixReleaseVersionPromise = requestReleaseVersion();
+    if (spotfixReleaseVersionPromise) {
+        return spotfixReleaseVersionPromise;
     }
+    if (Date.now() - spotfixReleaseVersionFailedAt < SPOTFIX_RELEASE_VERSION_RETRY_DELAY) {
+        return Promise.resolve(null);
+    }
+    spotfixReleaseVersionPromise = requestReleaseVersion().then((version) => {
+        if (!version) {
+            spotfixReleaseVersionPromise = null;
+            spotfixReleaseVersionFailedAt = Date.now();
+        }
+        return version;
+    });
     return spotfixReleaseVersionPromise;
 };
 
