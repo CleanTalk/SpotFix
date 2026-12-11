@@ -403,15 +403,6 @@ async function checkIfTasksHasSiteOwnerUpdates(allTasksData, params) {
 }
 
 /**
- * Check if the selection is correct - do not allow to select all page, or several different nesting nodes, or something else
- * @param selection
- * @return {boolean}
- */
-function isSelectionCorrect(selection) {
-    return true;
-}
-
-/**
  * Sanitize HTML
  * @param {*} html
  * @param {*} options

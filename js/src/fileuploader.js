@@ -454,6 +454,20 @@ class FileUploader {
         const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
 
         if (domtoimageLib) {
+            // dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read.
+            // The screenshot is not affected, so these messages are muted while it renders.
+            const originalConsoleError = console.error;
+            const filteredConsoleError = function(...args) {
+                if (typeof args[0] === 'string' && args[0].startsWith('domtoimage: Error while reading CSS rules')) {
+                    return;
+                }
+                return originalConsoleError.apply(console, args);
+            };
+            console.error = filteredConsoleError;
+            const restoreConsoleError = () => {
+                if (console.error === filteredConsoleError) console.error = originalConsoleError;
+            };
+
             try {
                 const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
                     bgcolor: bgColor,
@@ -469,6 +483,8 @@ class FileUploader {
                         return true;
                     }
                 }));
+                // The render may outlive the timeout below, so the filter is removed only when it really ends.
+                renderPromise.then(restoreConsoleError, restoreConsoleError);
 
                 const timeoutPromise = new Promise((_, reject) => {
                     setTimeout(() => reject(new Error('Timeout: dom-to-image. CORS')), 8000);

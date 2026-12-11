@@ -52,8 +52,7 @@ function minify_js() {
 }
 
 function processCSS() {
-    return gulp.src(['styles/spotfix-fonts.css', 'styles/doboard-widget.css'])
-        .pipe(concat('spotfix.css'))
+    return gulp.src('styles/doboard-widget.css')
         .pipe(cleanCSS())
         .pipe(wrap('let spotFixCSS = `<%= contents %>`;'))
         .pipe(concat('css-as-js.js'))

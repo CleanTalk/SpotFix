@@ -45,7 +45,7 @@
 /** COMMON CLASSES **/
 
 .doboard_task_widget * {
-    font-family: 'SpotFix Inter', Inter, sans-serif;
+    font-family: Inter, sans-serif;
     font-weight: 400;
     font-size: 14px;
     line-height: 130%;
@@ -524,7 +524,7 @@
     width: 100%;
     max-width: 500px;
     border-radius: 6px;
-    font-family: 'SpotFix Inter', Inter, sans-serif;
+    font-family: Inter, sans-serif;
     font-size: 16px;
     line-height: 150%;
     cursor: pointer;
@@ -890,7 +890,7 @@
 }
 
 .doboard_task_widget-task_title-last_update_time {
-    font-family: 'SpotFix Inter', Inter, serif;
+    font-family: Inter, serif;
     font-weight: 400;
     font-style: normal;
     font-size: 11px;
@@ -903,7 +903,6 @@
     margin-left: 5px;
     scale: 90%;
 }
-
 .doboard_task_widget-description-textarea {
     resize: none;
 }
