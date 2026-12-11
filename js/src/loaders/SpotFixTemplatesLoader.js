@@ -446,7 +446,7 @@ class SpotFixTemplatesLoader {
         </div>
         </div>
         <div class="doboard_task_widget-menu-footer">
-            <span>{{spotfixVersion}}</span>
+            <span class="doboard_task_widget-menu-version">{{spotfixVersion}}</span>
             <span>Powered by
             <a rel="nofollow" target="_blank" href="https://doboard.com">
              doBoard
@@ -530,7 +530,7 @@ class SpotFixTemplatesLoader {
         </div>
         </div>
         <div class="doboard_task_widget-menu-footer">
-            <span>{{spotfixVersion}}</span>
+            <span class="doboard_task_widget-menu-version">{{spotfixVersion}}</span>
             <span>Powered by
             <a rel="nofollow" target="_blank" href="https://doboard.com">
              doBoard
