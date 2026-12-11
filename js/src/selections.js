@@ -44,6 +44,10 @@ const SPOTFIX_NON_CONTENT_TAGS = [
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP',
 ];
 const SPOTFIX_HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+// Raw page characters around an element read to get its context (markup indentation is collapsed afterwards)
+const SPOTFIX_ELEMENT_CONTEXT_WINDOW = 2000;
+// More elements than this matching the cheap signals of a changed element spot: too ambiguous to check the context
+const SPOTFIX_ELEMENT_CANDIDATES_MAX = 50;
 
 /**
  * Determines the type of selection
@@ -125,6 +129,7 @@ function spotFixGetSelectedData(selection) {
     let textPrefix = '';
     let textSuffix = '';
     let elementTags = '';
+    let elementSignals = {};
 
     switch (selectionType) {
         case SPOTFIX_SELECTION_TYPE_TEXT: {
@@ -179,6 +184,13 @@ function spotFixGetSelectedData(selection) {
             // The tags of the element and its children: tells the element from another one at the same path
             // (an element without text cannot be checked by the text)
             elementTags = spotFixGetElementTags(element);
+            // Id, classes and the page text around the element: find it when its own text changes
+            // (counters, dates), see spotFixIsChangedSpotElement
+            elementSignals = {
+                elementId: element.id || '',
+                elementClasses: spotFixGetElementClasses(element),
+                ...spotFixGetElementContext(element),
+            };
             nodePath = spotFixCalculateNodePath(element);
             // For elements, positions represent the element's position in parent
             startSelectPosition = Array.from(element.parentNode.children).indexOf(element);
@@ -204,6 +216,7 @@ function spotFixGetSelectedData(selection) {
     }
     if (selectionType === SPOTFIX_SELECTION_TYPE_ELEMENT) {
         selectedData.elementTags = elementTags;
+        Object.assign(selectedData, elementSignals);
     }
     return selectedData;
 }
@@ -342,7 +355,11 @@ function spotFixLocateSpot(spot) {
     }
 
     case SPOTFIX_SELECTION_TYPE_ELEMENT: {
-        const found = element && spotFixIsSpotElement(spot, element) ? element : spotFixFindSpotElement(spot);
+        let found = element && spotFixIsSpotElement(spot, element) ? element : spotFixFindSpotElement(spot);
+        if (!found) {
+            // The element text has changed: found by its other signals
+            found = spotFixFindChangedSpotElement(spot, element);
+        }
         return found ? {type: SPOTFIX_SELECTION_TYPE_ELEMENT, element: found} : null;
     }
     }
@@ -497,6 +514,129 @@ function spotFixIsSpotElement(spot, element) {
     }
     // Element spots stored by the old code may contain the text of a highlight tooltip
     return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
+}
+
+/**
+ * Classes of the element without the widget's own ones, sorted: "card card--big"
+ * @param {Element} element
+ * @return {string}
+ */
+function spotFixGetElementClasses(element) {
+    return Array.from(element.classList)
+        .filter((name) => !name.startsWith(SPOTFIX_WIDGET_ROOT_CLASS))
+        .sort()
+        .join(' ');
+}
+
+/**
+ * The page text right before and right after the element (whitespace collapsed)
+ * @param {Element} element
+ * @param {{nodes: Text[], text: string}} [page] The page text, when it is already collected
+ * @return {{elementPrefix: string, elementSuffix: string}}
+ */
+function spotFixGetElementContext(element, page) {
+    page = page || spotFixGetPageText();
+    const start = spotFixGetTextOffset(page.nodes, element, 0);
+    const end = spotFixGetTextOffset(page.nodes, element, element.childNodes.length);
+    // Markup indentation may take many characters: a wider part is collapsed, then cut
+    const before = spotFixCollapseText(page.text.slice(Math.max(0, start - SPOTFIX_ELEMENT_CONTEXT_WINDOW), start));
+    const after = spotFixCollapseText(page.text.slice(end, end + SPOTFIX_ELEMENT_CONTEXT_WINDOW));
+    return {
+        elementPrefix: before.slice(-SPOTFIX_TEXT_CONTEXT_LENGTH),
+        elementSuffix: after.slice(0, SPOTFIX_TEXT_CONTEXT_LENGTH),
+    };
+}
+
+/**
+ * Text nodes of the page and their joined text
+ * @return {{nodes: Text[], text: string}}
+ */
+function spotFixGetPageText() {
+    const nodes = spotFixGetPageTextNodes();
+    return {nodes, text: nodes.map((node) => node.data).join('')};
+}
+
+/**
+ * Is the element the one of an element spot whose own text has changed (a counter, a date).
+ * Checked by the signals stored with the spot:
+ *  - structure: the tags of the element and its children (elementTags);
+ *  - identity: the same id, or the same classes;
+ *  - context: the same page text right before and right after the element.
+ * Two signals of three are needed, but the classes are not unique (identical cards of a list): classes and structure
+ * are trusted only together with the context. An id is unique: id and structure are enough.
+ * The context must match on both sides: when the spot element is removed, its neighbour inherits one side.
+ * An element with the unchanged text and structure needs only one side (its neighbour was removed or changed).
+ * Spots stored without these signals (by older versions) are not checked this way.
+ * @param {object} spot
+ * @param {Element} element
+ * @param {{nodes: Text[], text: string}} [page] The page text, when it is already collected
+ * @return {boolean}
+ */
+function spotFixIsChangedSpotElement(spot, element, page) {
+    if (!spotFixHasElementSignals(spot) || element.childNodes.length <= 1 || spotFixIsWidgetNode(element)) {
+        return false;
+    }
+    const structure = spot.elementTags === spotFixGetElementTags(element);
+    const sameId = !!spot.elementId && element.id === spot.elementId;
+    const sameClasses = !!spot.elementClasses && spotFixGetElementClasses(element) === spot.elementClasses;
+    if (sameId && structure) {
+        return true;
+    }
+    if (!structure && !sameId && !sameClasses) {
+        return false;
+    }
+    // Both sides: when the spot element is removed, the next element gets its text before it (and the previous one
+    // gets its text after it), so one side alone would point to a neighbour
+    const context = spotFixGetElementContext(element, page);
+    const samePrefix = !!spot.elementPrefix && context.elementPrefix === spot.elementPrefix;
+    const sameSuffix = !!spot.elementSuffix && context.elementSuffix === spot.elementSuffix;
+    const sameContext = !!(spot.elementPrefix || spot.elementSuffix) &&
+        context.elementPrefix === spot.elementPrefix && context.elementSuffix === spot.elementSuffix;
+    if (sameContext && (structure || sameId || sameClasses)) {
+        return true;
+    }
+    // The element itself is unchanged (text and structure) and a neighbour was removed or changed: one side is enough
+    return (samePrefix || sameSuffix) && spotFixIsSpotElement(spot, element);
+}
+
+/**
+ * Was the element spot stored with the signals of spotFixIsChangedSpotElement
+ * @param {object} spot
+ * @return {boolean}
+ */
+function spotFixHasElementSignals(spot) {
+    return typeof spot.elementTags === 'string' && spot.elementTags !== '' &&
+        typeof spot.elementPrefix === 'string' && typeof spot.elementSuffix === 'string';
+}
+
+/**
+ * Find the element of an element spot whose text has changed (see spotFixIsChangedSpotElement):
+ * the element of nodePath first, then the only matching element of the same tag on the page
+ * @param {object} spot
+ * @param {Element|null} pathElement The element of nodePath
+ * @return {Element|null}
+ */
+function spotFixFindChangedSpotElement(spot, pathElement) {
+    if (!spotFixHasElementSignals(spot) || !document.body) {
+        return null;
+    }
+    const page = spotFixGetPageText();
+    if (pathElement && spotFixIsChangedSpotElement(spot, pathElement, page)) {
+        return pathElement;
+    }
+    const tagName = spot.elementTags.split('>')[0];
+    // The cheap signals first: the context is checked only for the elements that can still match
+    const candidates = Array.from(document.body.getElementsByTagName(tagName)).filter((element) =>
+        element.childNodes.length > 1 && !spotFixIsWidgetNode(element) && (
+            spot.elementTags === spotFixGetElementTags(element) ||
+            (!!spot.elementId && element.id === spot.elementId) ||
+            (!!spot.elementClasses && spotFixGetElementClasses(element) === spot.elementClasses)
+        ));
+    if (candidates.length > SPOTFIX_ELEMENT_CANDIDATES_MAX) {
+        return null;
+    }
+    const matches = candidates.filter((element) => spotFixIsChangedSpotElement(spot, element, page));
+    return matches.length === 1 ? matches[0] : null;
 }
 
 /**
