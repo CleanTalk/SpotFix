@@ -1,4 +1,50 @@
 /**
+ * dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read.
+ * The screenshot is not affected, so these messages are muted while a render runs.
+ * Renders can overlap (automatic capture and the screenshot button), so the filter is shared
+ * and reference-counted: the original console.error comes back when the last render settles.
+ */
+const spotfixDomToImageConsoleFilter = {
+    activeRenders: 0,
+    originalConsoleError: null,
+    filteredConsoleError: null,
+
+    /**
+     * Turn the filter on for one render
+     * @return {Function} release callback; calling it more than once has no effect
+     */
+    acquire() {
+        if (this.activeRenders === 0) {
+            const originalConsoleError = console.error;
+            this.originalConsoleError = originalConsoleError;
+            this.filteredConsoleError = function(...args) {
+                if (typeof args[0] === 'string' && args[0].startsWith('domtoimage: Error while reading CSS rules')) {
+                    return;
+                }
+                return originalConsoleError.apply(console, args);
+            };
+            console.error = this.filteredConsoleError;
+        }
+        this.activeRenders++;
+
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            this.activeRenders--;
+            if (this.activeRenders === 0) {
+                // Do not overwrite a logger that someone else installed after us
+                if (console.error === this.filteredConsoleError) {
+                    console.error = this.originalConsoleError;
+                }
+                this.originalConsoleError = null;
+                this.filteredConsoleError = null;
+            }
+        };
+    },
+};
+
+/**
  * File uploader handler for managing file attachments with validation and upload capabilities
  */
 class FileUploader {
@@ -451,11 +497,12 @@ class FileUploader {
         let bgColor = window.getComputedStyle(document.body).backgroundColor;
         if (bgColor === 'rgba(0, 0, 0, 0)' || bgColor === 'transparent') bgColor = '#ffffff';
 
-        const currentOrigin = window.location.origin;
-
         const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
 
         if (domtoimageLib) {
+            const releaseConsoleFilter = spotfixDomToImageConsoleFilter.acquire();
+            let renderStarted = false;
+
             try {
                 const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
                     bgcolor: bgColor,
@@ -471,6 +518,9 @@ class FileUploader {
                         return true;
                     }
                 }));
+                // The render may outlive the timeout below, so the filter is released only when it really ends.
+                renderStarted = true;
+                Promise.resolve(renderPromise).then(releaseConsoleFilter, releaseConsoleFilter);
 
                 const timeoutPromise = new Promise((_, reject) => {
                     setTimeout(() => reject(new Error('Timeout: dom-to-image. CORS')), 8000);
@@ -483,59 +533,8 @@ class FileUploader {
                 }
 
             } catch (error) {
-                if (showError) {
-                    if (typeof this.showErrorNotification === 'function') {
-                        this.showErrorNotification('Unable to take a screenshot due to the site\'s security settings (CORS).');
-                    } else {
-                        alert('Unable to take a screenshot due to the site\'s security settings (CORS).');
-                    }
-                }
-                return;
-            }
-        } else {
-            console.log('SpotFix: Fallback to html2canvas.');
-            try {
-                if (typeof html2canvas === 'undefined') throw new Error('html2canvas is not defined');
-
-                if (document.fonts && document.fonts.ready) await document.fonts.ready;
-
-                const canvas = await spotfixTechRunIgnored(() => html2canvas(document.documentElement, {
-                    useCORS: true,
-                    allowTaint: false,
-                    logging: false,
-                    backgroundColor: bgColor,
-                    scale: window.devicePixelRatio || 1,
-                    x: window.scrollX,
-                    y: window.scrollY,
-                    width: window.innerWidth,
-                    height: window.innerHeight,
-
-                    onclone: (clonedDoc) => {
-                        const transparentPixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-                        clonedDoc.querySelectorAll('img').forEach(img => {
-                            try {
-                                if (img.src && img.src.startsWith('http')) {
-                                    const url = new URL(img.src);
-                                    if (url.origin !== currentOrigin && !img.crossOrigin) {
-                                        img.src = transparentPixel;
-                                        img.removeAttribute('srcset');
-                                    }
-                                }
-                            } catch(e) {}
-                        });
-                        clonedDoc.querySelectorAll('iframe').forEach(ifr => ifr.remove());
-                        clonedDoc.querySelectorAll('.doboard_task_widget').forEach(w => w.style.display = 'none');
-                    }
-                }));
-
-                blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-
-                if (!blob || (blob && blob.size < 100)) {
-                    throw new Error('html2canvas returned empty canvas due to CORS');
-                }
-
-            } catch (error) {
-                console.error(error);
+                // The render failed before it started: nothing else will release the filter
+                if (!renderStarted) releaseConsoleFilter();
                 if (showError) {
                     if (typeof this.showErrorNotification === 'function') {
                         this.showErrorNotification('Unable to take a screenshot due to the site\'s security settings (CORS).');
