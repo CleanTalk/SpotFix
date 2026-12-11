@@ -559,3 +559,19 @@ function spotfixStripUnsafeUserStyles(node) {
 function spotfixSanitizeUserHtml(html) {
     return ksesFilter(String(html || ''), {userContent: true});
 }
+
+// Template variables that hold plain text written by users: shown as text, tags are not rendered
+const SPOTFIX_TEMPLATE_TEXT_VARS = [
+    'taskTitle', 'taskName', 'issueTitle', 'taskAuthorInitials', 'attachmentFilename', 'imageAlt',
+    'userName', 'userNameLoginBlock', 'email', 'selectedText', 'taskPageUrl', 'taskPageUrlFull',
+];
+
+/**
+ * Text of an HTML string: entities are decoded and tags dropped, as the old raw insert displayed them
+ * @param {*} value
+ * @return {string}
+ */
+function spotfixHtmlToText(value) {
+    const doc = new DOMParser().parseFromString(String(value ?? ''), 'text/html');
+    return doc.body.textContent || '';
+}

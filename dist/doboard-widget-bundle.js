@@ -4152,7 +4152,7 @@ class CleanTalkWidgetDoboard {
             if (usersFiltered.length) {
                 templateVariables.viewers = usersFiltered.map(user => {
                     return `<div class="spotfix_widget-task-menu_user">
-            <span><img alt="" src="${user?.avatar?.s || templateVariables.avatar}" />${user.name || 'Anonymous'}</span><span>${user?.position || ''}</span>
+            <span><img alt="" src="${this.escapeHtml(String(user?.avatar?.s || templateVariables.avatar))}" />${this.escapeHtml(spotfixHtmlToText(user.name || 'Anonymous'))}</span><span>${this.escapeHtml(spotfixHtmlToText(user?.position || ''))}</span>
         </div>`
                 }).join('');
             }
@@ -4920,6 +4920,9 @@ class CleanTalkWidgetDoboard {
             if (this.isPlaceholderInAttribute(templateName, rawTemplate, placeholder)) {
                 // For attributes, use escapeHtml to prevent XSS
                 replacement = this.escapeHtml(String(value));
+            } else if (SPOTFIX_TEMPLATE_TEXT_VARS.includes(key)) {
+                // Plain text written by users (titles, names): never markup
+                replacement = this.escapeHtml(spotfixHtmlToText(value));
             } else if (!String(value).includes('<')) {
                 replacement = String(value);
             } else {
@@ -4927,7 +4930,8 @@ class CleanTalkWidgetDoboard {
                 replacement = ksesFilter(String(value), {template: templateName, imgFilter: true});
             }
 
-            template = template.replaceAll(placeholder, replacement);
+            // A function keeps "$'" and "$`" in the value from pulling parts of the template into it
+            template = template.replaceAll(placeholder, () => replacement);
         }
 
         return ksesFilter(template, {template: templateName});
@@ -6114,6 +6118,22 @@ function spotfixStripUnsafeUserStyles(node) {
  */
 function spotfixSanitizeUserHtml(html) {
     return ksesFilter(String(html || ''), {userContent: true});
+}
+
+// Template variables that hold plain text written by users: shown as text, tags are not rendered
+const SPOTFIX_TEMPLATE_TEXT_VARS = [
+    'taskTitle', 'taskName', 'issueTitle', 'taskAuthorInitials', 'attachmentFilename', 'imageAlt',
+    'userName', 'userNameLoginBlock', 'email', 'selectedText', 'taskPageUrl', 'taskPageUrlFull',
+];
+
+/**
+ * Text of an HTML string: entities are decoded and tags dropped, as the old raw insert displayed them
+ * @param {*} value
+ * @return {string}
+ */
+function spotfixHtmlToText(value) {
+    const doc = new DOMParser().parseFromString(String(value ?? ''), 'text/html');
+    return doc.body.textContent || '';
 }
 
 /**
@@ -8794,6 +8814,8 @@ class MessageEditorIframe {
     handleIframeMessage(event) {
         const data = event.data;
         if (!data || !data.type || data.source !== 'spotfix-message-editor-iframe') return;
+        // Only our own editor iframe may send messages: any other frame on the page could forge a comment
+        if (!this.iframe || event.source !== this.iframe.contentWindow) return;
 
         switch (data.type) {
             case 'spotfix:tinymce-resize':
@@ -8898,7 +8920,8 @@ class MessageEditorIframe {
 
             const messageHandler = function (event) {
                 if (event.data && event.data.type === 'spotfix:tinymce-ready' &&
-                    event.data.source === 'spotfix-message-editor-iframe') {
+                    event.data.source === 'spotfix-message-editor-iframe' &&
+                    self.iframe && event.source === self.iframe.contentWindow) {
                     clearTimeout(timeout);
                     window.removeEventListener('message', messageHandler);
                     resolve(self.iframe);

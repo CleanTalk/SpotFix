@@ -1683,7 +1683,7 @@ class CleanTalkWidgetDoboard {
             if (usersFiltered.length) {
                 templateVariables.viewers = usersFiltered.map(user => {
                     return `<div class="spotfix_widget-task-menu_user">
-            <span><img alt="" src="${user?.avatar?.s || templateVariables.avatar}" />${user.name || 'Anonymous'}</span><span>${user?.position || ''}</span>
+            <span><img alt="" src="${this.escapeHtml(String(user?.avatar?.s || templateVariables.avatar))}" />${this.escapeHtml(spotfixHtmlToText(user.name || 'Anonymous'))}</span><span>${this.escapeHtml(spotfixHtmlToText(user?.position || ''))}</span>
         </div>`
                 }).join('');
             }
@@ -2451,6 +2451,9 @@ class CleanTalkWidgetDoboard {
             if (this.isPlaceholderInAttribute(templateName, rawTemplate, placeholder)) {
                 // For attributes, use escapeHtml to prevent XSS
                 replacement = this.escapeHtml(String(value));
+            } else if (SPOTFIX_TEMPLATE_TEXT_VARS.includes(key)) {
+                // Plain text written by users (titles, names): never markup
+                replacement = this.escapeHtml(spotfixHtmlToText(value));
             } else if (!String(value).includes('<')) {
                 replacement = String(value);
             } else {
@@ -2458,7 +2461,8 @@ class CleanTalkWidgetDoboard {
                 replacement = ksesFilter(String(value), {template: templateName, imgFilter: true});
             }
 
-            template = template.replaceAll(placeholder, replacement);
+            // A function keeps "$'" and "$`" in the value from pulling parts of the template into it
+            template = template.replaceAll(placeholder, () => replacement);
         }
 
         return ksesFilter(template, {template: templateName});

@@ -32,6 +32,8 @@ class MessageEditorIframe {
     handleIframeMessage(event) {
         const data = event.data;
         if (!data || !data.type || data.source !== 'spotfix-message-editor-iframe') return;
+        // Only our own editor iframe may send messages: any other frame on the page could forge a comment
+        if (!this.iframe || event.source !== this.iframe.contentWindow) return;
 
         switch (data.type) {
             case 'spotfix:tinymce-resize':
@@ -136,7 +138,8 @@ class MessageEditorIframe {
 
             const messageHandler = function (event) {
                 if (event.data && event.data.type === 'spotfix:tinymce-ready' &&
-                    event.data.source === 'spotfix-message-editor-iframe') {
+                    event.data.source === 'spotfix-message-editor-iframe' &&
+                    self.iframe && event.source === self.iframe.contentWindow) {
                     clearTimeout(timeout);
                     window.removeEventListener('message', messageHandler);
                     resolve(self.iframe);
