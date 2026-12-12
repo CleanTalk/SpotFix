@@ -2598,7 +2598,6 @@ class CleanTalkWidgetDoboard {
      */
     hide() {
         spotFixRemoveHighlights();
-        spotFixResetTooltipPin();
         this.createWidgetElement('wrap');
     }
 

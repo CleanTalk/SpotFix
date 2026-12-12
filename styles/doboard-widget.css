@@ -1416,15 +1416,6 @@
     text-decoration: underline;
 }
 
-/* Hidden until the pointer is over the highlight of its spot: one tooltip at a time (spotFixShowTooltip) */
-.doboard_task_widget-text_selection_tooltip {
-    display: none;
-}
-
-.doboard_task_widget-text_selection_tooltip.doboard_task_widget-text_selection_tooltip--visible {
-    display: block;
-}
-
 .doboard_task_widget-text_selection_tooltip {
     position: absolute;
     bottom: 100%;
@@ -1463,7 +1454,7 @@
     z-index: -1;
 }
 
-/* A highlight broken into several lines: the tooltip stands over the start of the text (see spotFixShowTooltip) */
+/* A highlight broken into several lines: the tooltip stands over the start of the text (see spotFixHighlightText) */
 .doboard_task_widget-text_selection_tooltip.doboard_task_widget-text_selection_tooltip--multiline {
     left: 0;
     transform: none;

@@ -105,7 +105,6 @@ function spotFixWatchPageChange() {
         }
         spotFixWatchedPageUrl = pageUrl;
         spotFixRemoveHighlights();
-        spotFixResetTooltipPin();
         const widget = spotFixActiveWidget;
         if (widget && ['all_issues', 'concrete_issue'].includes(widget.type_name) &&
             document.querySelector('.doboard_task_widget-container')) {
