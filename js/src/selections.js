@@ -337,25 +337,6 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
  * @return {{type: string, element: Element}|{type: string, textNodes: Text[], start: int, end: int}|null}
  */
 function spotFixLocateSpot(spot) {
-    // The page is not changed while a spot is looked for: its text is collected once (see spotFixGetPageText)
-    if (spotFixPageTextCacheOn) {
-        return spotFixLocateSpotUncached(spot);
-    }
-    spotFixPageTextCacheOn = true;
-    try {
-        return spotFixLocateSpotUncached(spot);
-    } finally {
-        spotFixPageTextCacheOn = false;
-        spotFixPageTextCache = null;
-    }
-}
-
-/**
- * spotFixLocateSpot without the page text cache handling
- * @param {object} spot
- * @return {object|null}
- */
-function spotFixLocateSpotUncached(spot) {
     if (!spot || !Array.isArray(spot.nodePath) || !spotFixIsValidNodePath(spot.nodePath)) {
         return null;
     }
@@ -642,20 +623,36 @@ function spotFixGetElementContext(element, page) {
  * @return {{nodes: Text[], text: string}}
  */
 function spotFixGetPageText() {
-    if (spotFixPageTextCacheOn && spotFixPageTextCache) {
-        return spotFixPageTextCache;
+    // Collected once and reused by all spot lookups until the page changes (the site, a highlight, the widget):
+    // pending mutation records are taken synchronously, so a change made just before is never missed
+    if (!document.body) {
+        return {nodes: [], text: ''};
     }
-    const nodes = spotFixGetPageTextNodes();
-    const page = {nodes, text: nodes.map((node) => node.data).join('')};
-    if (spotFixPageTextCacheOn) {
-        spotFixPageTextCache = page;
+    if (!spotFixPageTextObserver || spotFixPageTextObserved !== document.body) {
+        if (spotFixPageTextObserver) {
+            spotFixPageTextObserver.disconnect();
+        }
+        spotFixPageTextObserver = new MutationObserver(() => {
+            spotFixPageTextCache = null;
+        });
+        spotFixPageTextObserver.observe(document.body, {childList: true, subtree: true, characterData: true});
+        spotFixPageTextObserved = document.body;
+        spotFixPageTextCache = null;
     }
-    return page;
+    if (spotFixPageTextObserver.takeRecords().length > 0) {
+        spotFixPageTextCache = null;
+    }
+    if (!spotFixPageTextCache) {
+        const nodes = spotFixGetPageTextNodes();
+        spotFixPageTextCache = {nodes, text: nodes.map((node) => node.data).join('')};
+    }
+    return spotFixPageTextCache;
 }
 
-// The page text collected once while a spot is looked for (the page is not changed meanwhile), see spotFixLocateSpot
-let spotFixPageTextCacheOn = false;
+// The page text cache of spotFixGetPageText and the observer that drops it when the page changes
 let spotFixPageTextCache = null;
+let spotFixPageTextObserver = null;
+let spotFixPageTextObserved = null;
 
 /**
  * Is the element the one of an element spot whose own text has changed (a counter, a date).
@@ -1484,6 +1481,22 @@ function spotFixGetImageSources(image) {
         if (value) {
             sources.push(value);
         }
+    });
+    // A responsive image shows one of its candidates (srcset, <picture> sources) depending on the screen:
+    // the spot stores the one shown then, so all of them identify the image
+    const srcsets = [image.getAttribute('srcset'), image.getAttribute('data-srcset')];
+    if (image.parentElement && image.parentElement.tagName === 'PICTURE') {
+        image.parentElement.querySelectorAll('source').forEach((source) => {
+            srcsets.push(source.getAttribute('srcset'), source.getAttribute('data-srcset'));
+        });
+    }
+    srcsets.filter(Boolean).forEach((srcset) => {
+        srcset.split(/,\s+/).forEach((candidate) => {
+            const url = candidate.trim().split(/\s+/)[0];
+            if (url) {
+                sources.push(url);
+            }
+        });
     });
     return sources.map(spotFixCleanImageUrl).filter(Boolean);
 }

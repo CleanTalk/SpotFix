@@ -131,16 +131,17 @@ function spotFixWatchPageChange() {
 /**
  * Render the spots list or the opened spot again for the new page, once the site has rendered it.
  * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request), or render it
- * again (replacing the highlighted nodes): the page is checked a few more times and rendered again only if spots
- * of this page are not found or highlights have disappeared.
+ * again (replacing the highlighted nodes): the page is checked a few more times and rendered again only if a spot
+ * that was not found can be found now, or highlights have disappeared.
  * Nothing is done if the user has moved on meanwhile: another address, another widget or another view.
  * @param {CleanTalkWidgetDoboard} widget
  * @param {string} view
  * @param {string} pageUrl
  * @param {int} attempt
  * @param {int} [highlights] Highlighted nodes after the previous render
+ * @param {string[]} [lostTaskIds] Spots of this page that were not found at the previous check
  */
-function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0) {
+function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0, lostTaskIds = []) {
     const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
     setTimeout(async () => {
         // The site may have detached the widget while changing the page: it is put back before the refresh
@@ -148,7 +149,8 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0) {
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
-        const needsRender = attempt === 0 || spotFixHasLostSpotsOnPage(widget, view) ||
+        const lostNow = spotFixGetLostSpotsOnPage(widget, view);
+        const needsRender = attempt === 0 || lostTaskIds.some((taskId) => !lostNow.includes(taskId)) ||
             spotFixCountHighlights() < highlights;
         if (!needsRender) {
             // Nothing has changed yet: checked again later
@@ -163,7 +165,8 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0) {
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
             spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
-            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1, Math.max(highlights, spotFixCountHighlights()));
+            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1, Math.max(highlights, spotFixCountHighlights()),
+                spotFixGetLostSpotsOnPage(widget, view));
         }
     }, delay);
 }
@@ -249,14 +252,14 @@ function spotFixHighlightOpenedSpot(widget) {
 }
 
 /**
- * Are there spots of this page (the opened one for a concrete issue) that are not found on it
+ * Tasks of the spots of this page (the opened one for a concrete issue) that are not found on it
  * @param {CleanTalkWidgetDoboard} widget
  * @param {string} view
- * @return {boolean}
+ * @return {string[]}
  */
-function spotFixHasLostSpotsOnPage(widget, view) {
+function spotFixGetLostSpotsOnPage(widget, view) {
     const tasks = Array.isArray(widget.allTasksData) ? widget.allTasksData : [];
-    return tasks.some((task) => {
+    return tasks.filter((task) => {
         if (view === 'concrete_issue' && String(task.taskId) !== String(widget.currentActiveTaskId)) {
             return false;
         }
@@ -265,7 +268,7 @@ function spotFixHasLostSpotsOnPage(widget, view) {
         } catch (e) {
             return false;
         }
-    });
+    }).map((task) => String(task.taskId));
 }
 
 function spotFixRestoreDetachedWidget() {
