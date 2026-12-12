@@ -5715,15 +5715,17 @@ function spotFixWatchPageChange() {
 
 /**
  * Render the spots list or the opened spot again for the new page, once the site has rendered it.
- * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request):
- * while spots of this page are not found, the page is checked again a few times.
+ * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request), or render it
+ * again (replacing the highlighted nodes): the page is checked a few more times and rendered again only if spots
+ * of this page are not found or highlights have disappeared.
  * Nothing is done if the user has moved on meanwhile: another address, another widget or another view.
  * @param {CleanTalkWidgetDoboard} widget
  * @param {string} view
  * @param {string} pageUrl
  * @param {int} attempt
+ * @param {int} [highlights] Highlighted nodes after the previous render
  */
-function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
+function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0) {
     const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
     setTimeout(async () => {
         // The site may have detached the widget while changing the page: it is put back before the refresh
@@ -5731,7 +5733,11 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
-        if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
+        const needsRender = attempt === 0 || spotFixHasLostSpotsOnPage(widget, view) ||
+            spotFixCountHighlights() < highlights;
+        if (!needsRender) {
+            // Nothing has changed yet: checked again later
+        } else if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
             // A re-render would drop the comment being written: only the spot is highlighted again
             spotFixHighlightOpenedSpot(widget);
         } else {
@@ -5741,11 +5747,18 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
             await widget.createWidgetElement(view, false, false, true);
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
-            spotFixIsPageRefreshStillWanted(widget, view, pageUrl) &&
-            spotFixHasLostSpotsOnPage(widget, view)) {
-            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1);
+            spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
+            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1, Math.max(highlights, spotFixCountHighlights()));
         }
     }, delay);
+}
+
+/**
+ * Highlighted nodes on the page (texts, elements, images)
+ * @return {int}
+ */
+function spotFixCountHighlights() {
+    return document.querySelectorAll('[' + SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE + ']').length;
 }
 
 /**
@@ -6585,6 +6598,25 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
  * @return {{type: string, element: Element}|{type: string, textNodes: Text[], start: int, end: int}|null}
  */
 function spotFixLocateSpot(spot) {
+    // The page is not changed while a spot is looked for: its text is collected once (see spotFixGetPageText)
+    if (spotFixPageTextCacheOn) {
+        return spotFixLocateSpotUncached(spot);
+    }
+    spotFixPageTextCacheOn = true;
+    try {
+        return spotFixLocateSpotUncached(spot);
+    } finally {
+        spotFixPageTextCacheOn = false;
+        spotFixPageTextCache = null;
+    }
+}
+
+/**
+ * spotFixLocateSpot without the page text cache handling
+ * @param {object} spot
+ * @return {object|null}
+ */
+function spotFixLocateSpotUncached(spot) {
     if (!spot || !Array.isArray(spot.nodePath) || !spotFixIsValidNodePath(spot.nodePath)) {
         return null;
     }
@@ -6871,9 +6903,20 @@ function spotFixGetElementContext(element, page) {
  * @return {{nodes: Text[], text: string}}
  */
 function spotFixGetPageText() {
+    if (spotFixPageTextCacheOn && spotFixPageTextCache) {
+        return spotFixPageTextCache;
+    }
     const nodes = spotFixGetPageTextNodes();
-    return {nodes, text: nodes.map((node) => node.data).join('')};
+    const page = {nodes, text: nodes.map((node) => node.data).join('')};
+    if (spotFixPageTextCacheOn) {
+        spotFixPageTextCache = page;
+    }
+    return page;
 }
+
+// The page text collected once while a spot is looked for (the page is not changed meanwhile), see spotFixLocateSpot
+let spotFixPageTextCacheOn = false;
+let spotFixPageTextCache = null;
 
 /**
  * Is the element the one of an element spot whose own text has changed (a counter, a date).
@@ -6893,6 +6936,10 @@ function spotFixGetPageText() {
  */
 function spotFixIsChangedSpotElement(spot, element, page) {
     if (!spotFixHasElementSignals(spot) || element.childNodes.length <= 1 || spotFixIsWidgetNode(element)) {
+        return false;
+    }
+    // Another element has the stored id: that one is the spot (as in spotFixIsSpotElement)
+    if (spot.elementId && element.id !== spot.elementId && document.getElementById(spot.elementId)) {
         return false;
     }
     const structure = spot.elementTags === spotFixGetElementTags(element);
@@ -6977,7 +7024,8 @@ function spotFixLocateText(spot, element) {
     }
 
     if (element) {
-        const textNodes = spotFixGetTextNodes(element);
+        // Only the text that can be highlighted (as on the whole page): a quote left only in a <script> is lost
+        const textNodes = spotFixGetContentTextNodes(element);
         const text = textNodes.map((node) => node.data).join('');
         const bounds = spotFixFindTextBounds(
             text,
@@ -6992,8 +7040,7 @@ function spotFixLocateText(spot, element) {
     }
 
     // The content has moved: look for the text on the whole page
-    const pageTextNodes = spotFixGetPageTextNodes();
-    const pageText = pageTextNodes.map((node) => node.data).join('');
+    const {nodes: pageTextNodes, text: pageText} = spotFixGetPageText();
     const index = spotFixFindQuote(pageText, quote, spot, false);
     if (index === -1) {
         return null;
@@ -7049,8 +7096,7 @@ function spotFixIsPageContextAround(spot, text, textNodes, bounds) {
         }
         position += node.data.length;
     }
-    const pageTextNodes = spotFixGetPageTextNodes();
-    const pageText = pageTextNodes.map((node) => node.data).join('');
+    const {nodes: pageTextNodes, text: pageText} = spotFixGetPageText();
     const pageIndex = startNode ? spotFixGetTextOffset(pageTextNodes, startNode, startOffset) : -1;
     if (pageIndex < 0 || pageText.slice(pageIndex, pageIndex + quote.length) !== quote) {
         // The element text is not a part of the page text (e.g. a hidden element): nothing to compare with
@@ -7729,6 +7775,9 @@ function spotFixCleanImageUrl(url) {
         Array.from(parsed.searchParams.keys())
             .filter((key) => SPOTFIX_URL_SECRET_PARAM.test(key))
             .forEach((key) => parsed.searchParams.delete(key));
+        // Always serialized the same way: deleting a parameter re-encodes the rest (%20 -> +)
+        const search = parsed.searchParams.toString();
+        parsed.search = search ? '?' + search : '';
         return parsed.href.length > SPOTFIX_IMAGE_URL_MAX_LENGTH ? '' : parsed.href;
     } catch (e) {
         return '';
@@ -7866,6 +7915,39 @@ function spotFixGetTextNodes(element) {
                 return NodeFilter.FILTER_REJECT;
             }
             return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        },
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+        nodes.push(node);
+    }
+    return nodes;
+}
+
+/**
+ * Text nodes of the element that can be highlighted: without non-content elements (script, style, SVG, form fields),
+ * the widget and its tooltips, the same as spotFixGetPageTextNodes takes on the whole page
+ * @param {Element} element
+ * @return {Text[]}
+ */
+function spotFixGetContentTextNodes(element) {
+    if (!spotFixCanHoldHighlight(element) || spotFixIsWidgetNode(element)) {
+        return [];
+    }
+    const nodes = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                return NodeFilter.FILTER_ACCEPT;
+            }
+            if (
+                !spotFixCanHoldHighlight(node) ||
+                node.classList.contains(SPOTFIX_WIDGET_ROOT_CLASS) ||
+                node.classList.contains(SPOTFIX_HIGHLIGHT_TOOLTIP_CLASS)
+            ) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_SKIP;
         },
     });
     let node;

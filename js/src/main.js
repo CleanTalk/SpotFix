@@ -130,15 +130,17 @@ function spotFixWatchPageChange() {
 
 /**
  * Render the spots list or the opened spot again for the new page, once the site has rendered it.
- * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request):
- * while spots of this page are not found, the page is checked again a few times.
+ * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request), or render it
+ * again (replacing the highlighted nodes): the page is checked a few more times and rendered again only if spots
+ * of this page are not found or highlights have disappeared.
  * Nothing is done if the user has moved on meanwhile: another address, another widget or another view.
  * @param {CleanTalkWidgetDoboard} widget
  * @param {string} view
  * @param {string} pageUrl
  * @param {int} attempt
+ * @param {int} [highlights] Highlighted nodes after the previous render
  */
-function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
+function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0) {
     const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
     setTimeout(async () => {
         // The site may have detached the widget while changing the page: it is put back before the refresh
@@ -146,7 +148,11 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
-        if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
+        const needsRender = attempt === 0 || spotFixHasLostSpotsOnPage(widget, view) ||
+            spotFixCountHighlights() < highlights;
+        if (!needsRender) {
+            // Nothing has changed yet: checked again later
+        } else if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
             // A re-render would drop the comment being written: only the spot is highlighted again
             spotFixHighlightOpenedSpot(widget);
         } else {
@@ -156,11 +162,18 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
             await widget.createWidgetElement(view, false, false, true);
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
-            spotFixIsPageRefreshStillWanted(widget, view, pageUrl) &&
-            spotFixHasLostSpotsOnPage(widget, view)) {
-            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1);
+            spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
+            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1, Math.max(highlights, spotFixCountHighlights()));
         }
     }, delay);
+}
+
+/**
+ * Highlighted nodes on the page (texts, elements, images)
+ * @return {int}
+ */
+function spotFixCountHighlights() {
+    return document.querySelectorAll('[' + SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE + ']').length;
 }
 
 /**
