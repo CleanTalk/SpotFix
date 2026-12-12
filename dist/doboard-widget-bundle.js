@@ -3320,9 +3320,16 @@ class CleanTalkWidgetDoboard {
      * Create widget element
      * @return {HTMLElement} widget element
      */
-    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false) {
+    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, isCancelled = null) {
         // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
         spotFixActiveWidget = this;
+        // Every render (closing the widget too) is counted. A cancellable render (the refresh after the page address
+        // has changed, see spotFixRefreshForPage) is dropped after its requests if another render has started
+        // meanwhile or it is not wanted any more: it must not undo what the user has done while it was waiting.
+        this.renderGeneration = (this.renderGeneration || 0) + 1;
+        const renderGeneration = this.renderGeneration;
+        const isStaleRender = () => typeof isCancelled === 'function' &&
+            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this || isCancelled());
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
@@ -3786,6 +3793,9 @@ class CleanTalkWidgetDoboard {
                 notificationsRequest,
                 getAllTasks(this.params, this.nonRequesting),
             ]);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
             let activeTasks = [];
             let finishedTasks = [];
 
@@ -3793,6 +3803,9 @@ class CleanTalkWidgetDoboard {
 
             const tasks = this.allTasksData?.length ? this.allTasksData.filter(item => item.task_type !== 'PRIVATE') : [];
             tasksFullDetails = await getTasksFullDetails(this.params, tasks, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
@@ -4198,6 +4211,9 @@ class CleanTalkWidgetDoboard {
             if (this.nonRequesting) {
                 hideContainersSpinner();
                 this.allTasksData = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_TASKS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
             } else {
                 changeSize(container);
             }
@@ -4302,6 +4318,9 @@ class CleanTalkWidgetDoboard {
             }
             tasksFullDetails = await getTasksFullDetails(this.params, this.allTasksData, this.currentActiveTaskId, this.nonRequesting);
             const taskDetails = await getTaskFullDetails(tasksFullDetails, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             const taskName = taskDetails.task_type === 'PRIVATE' ? '' : tasksFullDetails.taskName || taskDetails?.issueTitle;
 
@@ -5711,7 +5730,9 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
         } else {
             // The cached view was made before the site rendered the page ("content lost", "No longer relevant")
             spotFixDropPageCache(widget, view);
-            await widget.createWidgetElement(view);
+            // Dropped after its requests if the user closes the widget or opens something else meanwhile
+            await widget.createWidgetElement(view, false, false,
+                () => !spotFixIsPageRefreshStillWanted(widget, view, pageUrl));
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
             spotFixIsPageRefreshStillWanted(widget, view, pageUrl) &&
@@ -6459,7 +6480,7 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
         }
         const taskId = String(spot.taskId);
         if (seenTasks.has(taskId) ||
-            document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(taskId)}"]`)) {
+            document.querySelector(spotFixGetHighlightSelector(taskId))) {
             return false;
         }
         seenTasks.add(taskId);
@@ -6723,10 +6744,30 @@ function spotFixIsSpotElement(spot, element) {
     }
     const elementText = spotFixCollapseText(spotFixGetTextNodes(element).map((node) => node.data).join(''));
     if (spot.selectedText.trim() === '') {
-        return elementText === '';
+        // Without a text the tags only would match any identical block (e.g. another divider at the same path)
+        return elementText === '' && spotFixIsSameEmptyElement(spot, element);
     }
     // Element spots stored by the old code may contain the text of a highlight tooltip
     return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
+}
+
+/**
+ * An element spot without a text (e.g. a block of <hr>s): is the element the one of the spot by its stored id
+ * and the page text around it. One side of the text is enough (the text on the other side may have been edited);
+ * an identical block elsewhere has another text around it. Spots stored without these signals are not checked.
+ * @param {object} spot
+ * @param {Element} element
+ * @return {boolean}
+ */
+function spotFixIsSameEmptyElement(spot, element) {
+    if (spot.elementId && element.id !== spot.elementId) {
+        return false;
+    }
+    if (!spotFixHasElementSignals(spot)) {
+        return true;
+    }
+    const context = spotFixGetElementContext(element);
+    return context.elementPrefix === spot.elementPrefix || context.elementSuffix === spot.elementSuffix;
 }
 
 /**
@@ -7023,14 +7064,30 @@ function spotFixHighlightNestedElement(element, taskId) {
 }
 
 /**
- * Remember which task a highlighted node belongs to
+ * Remember which task a highlighted node belongs to. One image or element may be the spot of several tasks:
+ * the attribute keeps all of them, separated by spaces (see spotFixGetHighlightSelector)
  * @param {Element} element
  * @param {int|string} taskId
  */
 function spotFixMarkHighlight(element, taskId) {
-    if (taskId !== undefined && taskId !== null && taskId !== '') {
-        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, String(taskId));
+    if (taskId === undefined || taskId === null || taskId === '') {
+        return;
     }
+    const id = String(taskId).trim();
+    const ids = (element.getAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE) || '').split(/\s+/).filter(Boolean);
+    if (id && !ids.includes(id)) {
+        ids.push(id);
+        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, ids.join(' '));
+    }
+}
+
+/**
+ * Selector of the highlighted nodes of the task
+ * @param {int|string} taskId
+ * @return {string}
+ */
+function spotFixGetHighlightSelector(taskId) {
+    return `[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}~="${CSS.escape(String(taskId).trim())}"]`;
 }
 
 /**
@@ -7090,7 +7147,7 @@ const SPOTFIX_TOOLTIP_MULTILINE_CLASS = 'doboard_task_widget-text_selection_tool
 function spotFixScrollToNodePath(path, taskId) {
     let node = null;
     if (taskId !== undefined && taskId !== null && taskId !== '') {
-        node = document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(String(taskId))}"]`);
+        node = document.querySelector(spotFixGetHighlightSelector(taskId));
     }
     if (!node) {
         node = spotFixRetrieveNodeFromPath(path);
@@ -7625,8 +7682,9 @@ function spotFixIsSpotImage(spot, element) {
     }
     const labelMatches = spotFixGetImageLabel(element) === spot.selectedText;
     if (spotImageUrl) {
-        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only
-        return labelMatches && !!element.alt;
+        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only, and only if no image
+        // on the page has the stored address (the image moved) and no other image has the same alt
+        return labelMatches && !!element.alt && spotFixFindSpotImage(spot) === element;
     }
     return labelMatches;
 }

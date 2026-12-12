@@ -250,7 +250,7 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
         }
         const taskId = String(spot.taskId);
         if (seenTasks.has(taskId) ||
-            document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(taskId)}"]`)) {
+            document.querySelector(spotFixGetHighlightSelector(taskId))) {
             return false;
         }
         seenTasks.add(taskId);
@@ -514,10 +514,30 @@ function spotFixIsSpotElement(spot, element) {
     }
     const elementText = spotFixCollapseText(spotFixGetTextNodes(element).map((node) => node.data).join(''));
     if (spot.selectedText.trim() === '') {
-        return elementText === '';
+        // Without a text the tags only would match any identical block (e.g. another divider at the same path)
+        return elementText === '' && spotFixIsSameEmptyElement(spot, element);
     }
     // Element spots stored by the old code may contain the text of a highlight tooltip
     return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
+}
+
+/**
+ * An element spot without a text (e.g. a block of <hr>s): is the element the one of the spot by its stored id
+ * and the page text around it. One side of the text is enough (the text on the other side may have been edited);
+ * an identical block elsewhere has another text around it. Spots stored without these signals are not checked.
+ * @param {object} spot
+ * @param {Element} element
+ * @return {boolean}
+ */
+function spotFixIsSameEmptyElement(spot, element) {
+    if (spot.elementId && element.id !== spot.elementId) {
+        return false;
+    }
+    if (!spotFixHasElementSignals(spot)) {
+        return true;
+    }
+    const context = spotFixGetElementContext(element);
+    return context.elementPrefix === spot.elementPrefix || context.elementSuffix === spot.elementSuffix;
 }
 
 /**
@@ -814,14 +834,30 @@ function spotFixHighlightNestedElement(element, taskId) {
 }
 
 /**
- * Remember which task a highlighted node belongs to
+ * Remember which task a highlighted node belongs to. One image or element may be the spot of several tasks:
+ * the attribute keeps all of them, separated by spaces (see spotFixGetHighlightSelector)
  * @param {Element} element
  * @param {int|string} taskId
  */
 function spotFixMarkHighlight(element, taskId) {
-    if (taskId !== undefined && taskId !== null && taskId !== '') {
-        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, String(taskId));
+    if (taskId === undefined || taskId === null || taskId === '') {
+        return;
     }
+    const id = String(taskId).trim();
+    const ids = (element.getAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE) || '').split(/\s+/).filter(Boolean);
+    if (id && !ids.includes(id)) {
+        ids.push(id);
+        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, ids.join(' '));
+    }
+}
+
+/**
+ * Selector of the highlighted nodes of the task
+ * @param {int|string} taskId
+ * @return {string}
+ */
+function spotFixGetHighlightSelector(taskId) {
+    return `[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}~="${CSS.escape(String(taskId).trim())}"]`;
 }
 
 /**
@@ -881,7 +917,7 @@ const SPOTFIX_TOOLTIP_MULTILINE_CLASS = 'doboard_task_widget-text_selection_tool
 function spotFixScrollToNodePath(path, taskId) {
     let node = null;
     if (taskId !== undefined && taskId !== null && taskId !== '') {
-        node = document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(String(taskId))}"]`);
+        node = document.querySelector(spotFixGetHighlightSelector(taskId));
     }
     if (!node) {
         node = spotFixRetrieveNodeFromPath(path);
@@ -1416,8 +1452,9 @@ function spotFixIsSpotImage(spot, element) {
     }
     const labelMatches = spotFixGetImageLabel(element) === spot.selectedText;
     if (spotImageUrl) {
-        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only
-        return labelMatches && !!element.alt;
+        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only, and only if no image
+        // on the page has the stored address (the image moved) and no other image has the same alt
+        return labelMatches && !!element.alt && spotFixFindSpotImage(spot) === element;
     }
     return labelMatches;
 }

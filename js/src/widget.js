@@ -852,9 +852,16 @@ class CleanTalkWidgetDoboard {
      * Create widget element
      * @return {HTMLElement} widget element
      */
-    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false) {
+    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, isCancelled = null) {
         // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
         spotFixActiveWidget = this;
+        // Every render (closing the widget too) is counted. A cancellable render (the refresh after the page address
+        // has changed, see spotFixRefreshForPage) is dropped after its requests if another render has started
+        // meanwhile or it is not wanted any more: it must not undo what the user has done while it was waiting.
+        this.renderGeneration = (this.renderGeneration || 0) + 1;
+        const renderGeneration = this.renderGeneration;
+        const isStaleRender = () => typeof isCancelled === 'function' &&
+            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this || isCancelled());
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
@@ -1318,6 +1325,9 @@ class CleanTalkWidgetDoboard {
                 notificationsRequest,
                 getAllTasks(this.params, this.nonRequesting),
             ]);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
             let activeTasks = [];
             let finishedTasks = [];
 
@@ -1325,6 +1335,9 @@ class CleanTalkWidgetDoboard {
 
             const tasks = this.allTasksData?.length ? this.allTasksData.filter(item => item.task_type !== 'PRIVATE') : [];
             tasksFullDetails = await getTasksFullDetails(this.params, tasks, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
@@ -1730,6 +1743,9 @@ class CleanTalkWidgetDoboard {
             if (this.nonRequesting) {
                 hideContainersSpinner();
                 this.allTasksData = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_TASKS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
             } else {
                 changeSize(container);
             }
@@ -1834,6 +1850,9 @@ class CleanTalkWidgetDoboard {
             }
             tasksFullDetails = await getTasksFullDetails(this.params, this.allTasksData, this.currentActiveTaskId, this.nonRequesting);
             const taskDetails = await getTaskFullDetails(tasksFullDetails, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             const taskName = taskDetails.task_type === 'PRIVATE' ? '' : tasksFullDetails.taskName || taskDetails?.issueTitle;
 

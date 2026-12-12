@@ -151,7 +151,9 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
         } else {
             // The cached view was made before the site rendered the page ("content lost", "No longer relevant")
             spotFixDropPageCache(widget, view);
-            await widget.createWidgetElement(view);
+            // Dropped after its requests if the user closes the widget or opens something else meanwhile
+            await widget.createWidgetElement(view, false, false,
+                () => !spotFixIsPageRefreshStillWanted(widget, view, pageUrl));
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
             spotFixIsPageRefreshStillWanted(widget, view, pageUrl) &&
