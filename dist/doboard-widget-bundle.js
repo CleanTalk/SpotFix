@@ -5695,8 +5695,7 @@ function spotFixWatchPageChange() {
         const widget = spotFixActiveWidget;
         // The view on the screen (menus set only socket_type_name, they must not be closed by a re-render)
         const view = widget ? widget.socket_type_name : null;
-        const isWidgetOpened = !!document.querySelector('.doboard_task_widget-container');
-        if (['all_issues', 'concrete_issue'].includes(view) && isWidgetOpened) {
+        if (['all_issues', 'concrete_issue'].includes(view) && spotFixIsWidgetOpened()) {
             spotFixRefreshForPage(widget, view, pageUrl, 0);
         }
     };
@@ -5727,6 +5726,8 @@ function spotFixWatchPageChange() {
 function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
     const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
     setTimeout(async () => {
+        // The site may have detached the widget while changing the page: it is put back before the refresh
+        spotFixRestoreDetachedWidget();
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
@@ -5758,7 +5759,19 @@ function spotFixIsPageRefreshStillWanted(widget, view, pageUrl) {
     return spotFixActiveWidget === widget &&
         widget.socket_type_name === view &&
         spotFixWatchedPageUrl === pageUrl &&
-        !!document.querySelector('.doboard_task_widget-container');
+        spotFixIsWidgetOpened();
+}
+
+/**
+ * Is the widget opened (a list, an issue or a menu), also while the site has detached it from the page
+ * (spotFixRestoreDetachedWidget puts it back)
+ * @return {boolean}
+ */
+function spotFixIsWidgetOpened() {
+    const selector = '.doboard_task_widget-container';
+    return !!document.querySelector(selector) ||
+        !!(spotFixWidgetContainer && !spotFixWidgetContainer.isConnected &&
+            spotFixWidgetContainer.querySelector(selector));
 }
 
 /**
@@ -6591,6 +6604,11 @@ function spotFixLocateSpot(spot) {
 
     case SPOTFIX_SELECTION_TYPE_ELEMENT: {
         let found = element && spotFixIsSpotElement(spot, element) ? element : spotFixFindSpotElement(spot);
+        if (found && found === element) {
+            // The elements were reordered or a look-alike was inserted at the path: if the text around the path
+            // element differs on both sides and exactly one other element has the stored text around it, it is that one
+            found = spotFixPreferContextMatch(spot, found);
+        }
         if (!found) {
             // The element text has changed: found by its other signals
             found = spotFixFindChangedSpotElement(spot, element);
@@ -6707,6 +6725,38 @@ function spotFixFindSpotElement(spot) {
 }
 
 /**
+ * The element of the path matches the spot, but the page text around it differs from the stored one on both sides:
+ * another element that is the spot too and has exactly the stored text around it (the only one) is preferred.
+ * Otherwise the path element is kept (e.g. the text around it was edited).
+ * @param {object} spot
+ * @param {Element} element
+ * @return {Element}
+ */
+function spotFixPreferContextMatch(spot, element) {
+    if (!spotFixHasElementSignals(spot) || !spot.elementPrefix || !spot.elementSuffix || !document.body) {
+        return element;
+    }
+    const page = spotFixGetPageText();
+    const context = spotFixGetElementContext(element, page);
+    if (context.elementPrefix === spot.elementPrefix || context.elementSuffix === spot.elementSuffix) {
+        return element;
+    }
+    const tagName = spot.elementTags.split('>')[0];
+    const candidates = Array.from(document.body.getElementsByTagName(tagName)).filter((item) =>
+        item !== element && item.childNodes.length > 1 && !spotFixIsWidgetNode(item) &&
+        spot.elementTags === spotFixGetElementTags(item));
+    if (candidates.length > SPOTFIX_ELEMENT_CANDIDATES_MAX) {
+        return element;
+    }
+    const matches = candidates.filter((item) => {
+        const itemContext = spotFixGetElementContext(item, page);
+        return itemContext.elementPrefix === spot.elementPrefix && itemContext.elementSuffix === spot.elementSuffix &&
+            spotFixIsSpotElement(spot, item);
+    });
+    return matches.length === 1 ? matches[0] : element;
+}
+
+/**
  * Find an element spot with a short or empty text (e.g. a block of <hr>s) by the stored tags of the element
  * and its children. Like a short text spot, it is trusted only if one element on the page matches
  * and it stands where the spot element stood (see spotFixIsPathTailMatching).
@@ -6773,7 +6823,8 @@ function spotFixIsSameEmptyElement(spot, element) {
     if (spot.elementId && element.id !== spot.elementId) {
         return false;
     }
-    if (!spotFixHasElementSignals(spot)) {
+    // Nothing to tell the element by (no id and no text around it when the spot was made): accepted as before
+    if (!spotFixHasElementSignals(spot) || (!spot.elementPrefix && !spot.elementSuffix && !spot.elementId)) {
         return true;
     }
     const context = spotFixGetElementContext(element);
@@ -6891,6 +6942,11 @@ function spotFixFindChangedSpotElement(spot, pathElement) {
     const page = spotFixGetPageText();
     if (pathElement && spotFixIsChangedSpotElement(spot, pathElement, page)) {
         return pathElement;
+    }
+    // An id is unique: the element with the stored id is checked first, whatever the number of look-alikes
+    const byId = spot.elementId ? document.getElementById(spot.elementId) : null;
+    if (byId && spotFixIsChangedSpotElement(spot, byId, page)) {
+        return byId;
     }
     const tagName = spot.elementTags.split('>')[0];
     // The cheap signals first: the context is checked only for the elements that can still match

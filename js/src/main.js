@@ -110,8 +110,7 @@ function spotFixWatchPageChange() {
         const widget = spotFixActiveWidget;
         // The view on the screen (menus set only socket_type_name, they must not be closed by a re-render)
         const view = widget ? widget.socket_type_name : null;
-        const isWidgetOpened = !!document.querySelector('.doboard_task_widget-container');
-        if (['all_issues', 'concrete_issue'].includes(view) && isWidgetOpened) {
+        if (['all_issues', 'concrete_issue'].includes(view) && spotFixIsWidgetOpened()) {
             spotFixRefreshForPage(widget, view, pageUrl, 0);
         }
     };
@@ -142,6 +141,8 @@ function spotFixWatchPageChange() {
 function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
     const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
     setTimeout(async () => {
+        // The site may have detached the widget while changing the page: it is put back before the refresh
+        spotFixRestoreDetachedWidget();
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
@@ -173,7 +174,19 @@ function spotFixIsPageRefreshStillWanted(widget, view, pageUrl) {
     return spotFixActiveWidget === widget &&
         widget.socket_type_name === view &&
         spotFixWatchedPageUrl === pageUrl &&
-        !!document.querySelector('.doboard_task_widget-container');
+        spotFixIsWidgetOpened();
+}
+
+/**
+ * Is the widget opened (a list, an issue or a menu), also while the site has detached it from the page
+ * (spotFixRestoreDetachedWidget puts it back)
+ * @return {boolean}
+ */
+function spotFixIsWidgetOpened() {
+    const selector = '.doboard_task_widget-container';
+    return !!document.querySelector(selector) ||
+        !!(spotFixWidgetContainer && !spotFixWidgetContainer.isConnected &&
+            spotFixWidgetContainer.querySelector(selector));
 }
 
 /**
