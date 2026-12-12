@@ -865,7 +865,8 @@ class CleanTalkWidgetDoboard {
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
-        if(!nonRequesting) {
+        // A cancellable render keeps the visible widget until it is ready: if it is dropped, nothing is cleared
+        if(!nonRequesting && typeof isCancelled !== 'function') {
             widgetContainer.innerHTML = ksesFilter('');
         }
         widgetContainer.removeAttribute('style');
@@ -962,6 +963,9 @@ class CleanTalkWidgetDoboard {
             const userIdAI = spotfixStorage.getItem('spotfix_user_id') || 0;
             if(userIdAI) {
                 const usersList = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_USERS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
                 this.srcVariables.userAvatar = usersList.find(user => +user?.user_id === +userIdAI)?.avatar?.s || SpotFixSVGLoader.getAsDataURI('iconGuestAvatarDark') || '';
             }
             templateVariables = {...this.srcVariables};

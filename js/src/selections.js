@@ -537,7 +537,11 @@ function spotFixIsSameEmptyElement(spot, element) {
         return true;
     }
     const context = spotFixGetElementContext(element);
-    return context.elementPrefix === spot.elementPrefix || context.elementSuffix === spot.elementSuffix;
+    // An empty side is no evidence: after the first or the last divider is deleted, another one may have no text
+    // on that side too
+    return (!!spot.elementPrefix && context.elementPrefix === spot.elementPrefix) ||
+        (!!spot.elementSuffix && context.elementSuffix === spot.elementSuffix) ||
+        (!!spot.elementId && element.id === spot.elementId);
 }
 
 /**
@@ -729,9 +733,11 @@ function spotFixIsPageContextAround(spot, text, textNodes, bounds) {
     if (!prefix && !suffix) {
         return true;
     }
-    const before = spotFixIsPrefixMatching(text, bounds.start, prefix);
-    const after = spotFixIsSuffixMatching(text, bounds.end, suffix);
-    if (!spotFixIsContextUnknown(before, after, prefix, suffix)) {
+    // The element holds the whole stored context around the text: it has been checked there
+    // (a part of it, e.g. the spaces of <span> needle </span>, would let an identical element pass)
+    const hasFullPrefix = !prefix || bounds.start >= prefix.length;
+    const hasFullSuffix = !suffix || text.length - bounds.end >= suffix.length;
+    if (hasFullPrefix && hasFullSuffix) {
         return true;
     }
 
@@ -1141,7 +1147,9 @@ function spotFixNormalizePageUrl(url) {
         if (!/^#!?\//.test(parsed.hash)) {
             parsed.hash = '';
         }
-        return parsed.origin + parsed.pathname.replace(/\/+$/, '') + parsed.search + parsed.hash;
+        // The query is always serialized the same way: deleting a parameter re-encodes the rest (%20 -> +)
+        const search = parsed.searchParams.toString();
+        return parsed.origin + parsed.pathname.replace(/\/+$/, '') + (search ? '?' + search : '') + parsed.hash;
     } catch (e) {
         return String(url);
     }
