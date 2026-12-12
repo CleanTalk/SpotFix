@@ -1744,7 +1744,9 @@ class CleanTalkWidgetDoboard {
 
             const currentSessionId = spotfixStorage.getItem('spotfix_session_id') || '';
             const isSessionStateValid = taskCache && (taskCache.sessionId === currentSessionId);
-            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting && isSessionStateValid;
+            // The cached view depends on the page ("content lost" message, the spot link)
+            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting &&
+                isSessionStateValid && taskCache.pageUrl === spotFixNormalizePageUrl(window.location.href);
 
             if (isConcreteCacheValid) {
                 widgetContainer.innerHTML = taskCache.widgetHTML;
@@ -2102,7 +2104,8 @@ class CleanTalkWidgetDoboard {
                 issueTitle: templateVariables.issueTitle,
                 meta: meta,
                 nodePath: nodePath,
-                sessionId: spotfixStorage.getItem('spotfix_session_id') || ''
+                sessionId: spotfixStorage.getItem('spotfix_session_id') || '',
+                pageUrl: spotFixNormalizePageUrl(window.location.href),
             };
 
             const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');

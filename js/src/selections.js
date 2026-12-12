@@ -444,8 +444,12 @@ function spotFixFindSpotElement(spot) {
             if (spotFixIsHighlightWrapper(node)) {
                 return NodeFilter.FILTER_SKIP;
             }
-            // Cheap check first: the element text (tooltips included) must contain the spot text
-            return spotFixCollapseText(node.textContent).includes(spotText) ?
+            // Cheap check first: the element text must contain the spot text. A tooltip of another highlight
+            // inside the element breaks its text, so then the text is taken without tooltips (slower)
+            const text = node.querySelector('.' + SPOTFIX_HIGHLIGHT_TOOLTIP_CLASS) ?
+                spotFixGetTextNodes(node).map((textNode) => textNode.data).join('') :
+                node.textContent;
+            return spotFixCollapseText(text).includes(spotText) ?
                 NodeFilter.FILTER_ACCEPT :
                 NodeFilter.FILTER_REJECT;
         },
@@ -1147,7 +1151,7 @@ function spotFixFindQuote(text, quote, spot, insideAnchor) {
     if (prefix || suffix) {
         const before = (i) => spotFixIsPrefixMatching(text, i, prefix);
         const after = (i) => spotFixIsSuffixMatching(text, i + quote.length, suffix);
-        const both = occurrences.filter((i) => (!prefix || before(i)) && (!suffix || after(i)));
+        const both = occurrences.filter((i) => spotFixIsContextMatching(before(i), after(i), prefix, suffix));
         if (both.length === 1) {
             return both[0];
         }
@@ -1211,16 +1215,49 @@ function spotFixIsContextAround(text, quote, index, spot) {
     if (!prefix && !suffix) {
         return true;
     }
-    return spotFixIsPrefixMatching(text, index, prefix) || spotFixIsSuffixMatching(text, index + quote.length, suffix);
+    const before = spotFixIsPrefixMatching(text, index, prefix);
+    const after = spotFixIsSuffixMatching(text, index + quote.length, suffix);
+    return before === true || after === true || spotFixIsContextUnknown(before, after, prefix, suffix);
+}
+
+/**
+ * Does the stored context match on both sides: no side mismatches, and at least one side really matches.
+ * A side with no text to compare (the spot is at the element edge) is unknown: if both are unknown
+ * (e.g. the spot is the whole element text), the context does not contradict the position.
+ * @param {boolean|null} before Result of spotFixIsPrefixMatching
+ * @param {boolean|null} after Result of spotFixIsSuffixMatching
+ * @param {string} prefix
+ * @param {string} suffix
+ * @return {boolean}
+ */
+function spotFixIsContextMatching(before, after, prefix, suffix) {
+    if ((prefix && before === false) || (suffix && after === false)) {
+        return false;
+    }
+    return before === true || after === true || spotFixIsContextUnknown(before, after, prefix, suffix);
+}
+
+/**
+ * Is there no text to compare the stored context with on any side that has a stored context
+ * @param {boolean|null} before
+ * @param {boolean|null} after
+ * @param {string} prefix
+ * @param {string} suffix
+ * @return {boolean}
+ */
+function spotFixIsContextUnknown(before, after, prefix, suffix) {
+    return (!prefix || before === null) && (!suffix || after === null);
 }
 
 /**
  * Is the stored text before the spot the same as the text before the position.
  * The context is taken from the page text, so in a short element (e.g. <i>) only its available part is compared.
+ * At the start of the text there is nothing to compare: the result is null (unknown), not a match,
+ * otherwise any occurrence at the element edge would pass for the spot.
  * @param {string} text
  * @param {int} index Spot start in the text
  * @param {string} prefix
- * @return {boolean}
+ * @return {boolean|null}
  */
 function spotFixIsPrefixMatching(text, index, prefix) {
     if (!prefix) {
@@ -1229,7 +1266,7 @@ function spotFixIsPrefixMatching(text, index, prefix) {
     if (index >= prefix.length) {
         return text.slice(index - prefix.length, index) === prefix;
     }
-    return prefix.endsWith(text.slice(0, index));
+    return index === 0 ? null : prefix.endsWith(text.slice(0, index));
 }
 
 /**
@@ -1237,13 +1274,16 @@ function spotFixIsPrefixMatching(text, index, prefix) {
  * @param {string} text
  * @param {int} end Spot end in the text
  * @param {string} suffix
- * @return {boolean}
+ * @return {boolean|null}
  */
 function spotFixIsSuffixMatching(text, end, suffix) {
     if (!suffix) {
         return false;
     }
     const available = text.slice(end, end + suffix.length);
+    if (available === '') {
+        return null;
+    }
     return available.length === suffix.length ? available === suffix : suffix.startsWith(available);
 }
 
