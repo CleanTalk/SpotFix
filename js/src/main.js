@@ -3,7 +3,15 @@ let spotFixLastHandledSelectionRange = null;
 const SPOTFIX_DEBUG = false;
 const SPOTFIX_SHOW_DELAY = 1000;
 const SPOTFIX_WIDGET_WATCH_INTERVAL = 1000;
+// Time for a single-page site to render the new page after its address has changed
+const SPOTFIX_PAGE_CHANGE_RENDER_DELAY = 800;
+// Later checks for a site that renders the new page content after a request
+const SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS = [SPOTFIX_PAGE_CHANGE_RENDER_DELAY, 1500, 3000, 5000];
 let spotFixWidgetContainer = null;
+// The widget instance that rendered the widget last
+let spotFixActiveWidget = null;
+// The page (normalized address) the highlights and the spots list were made for
+let spotFixWatchedPageUrl = null;
 
 
 if( document.readyState !== 'loading' ) {
@@ -59,6 +67,7 @@ function spotFixInit() {
     new SpotFixSourcesLoader();
     new CleanTalkWidgetDoboard({}, 'wrap');
     setInterval(spotFixRestoreDetachedWidget, SPOTFIX_WIDGET_WATCH_INTERVAL);
+    spotFixWatchPageChange();
     if(!spotfixStorage.getItem('spotfix_session_id')) {
         loadBotDetector();
     }
@@ -82,6 +91,184 @@ function spotFixInit() {
 
     checkUrl();
 
+}
+
+/**
+ * Single-page sites change the address without reloading and often reuse the same elements for another content.
+ * The highlights of the previous page must not stay on them: when the address changes, the highlights are removed,
+ * and the spots list or the opened spot is rendered again for the new page.
+ */
+function spotFixWatchPageChange() {
+    spotFixWatchedPageUrl = spotFixNormalizePageUrl(window.location.href);
+    const check = () => {
+        const pageUrl = spotFixNormalizePageUrl(window.location.href);
+        if (pageUrl === spotFixWatchedPageUrl) {
+            return;
+        }
+        spotFixWatchedPageUrl = pageUrl;
+        spotFixRemoveHighlights();
+        const widget = spotFixActiveWidget;
+        // The view on the screen (menus set only socket_type_name, they must not be closed by a re-render)
+        const view = widget ? widget.socket_type_name : null;
+        if (['all_issues', 'concrete_issue'].includes(view) && spotFixIsWidgetOpened()) {
+            spotFixRefreshForPage(widget, view, pageUrl, 0);
+        }
+    };
+    ['pushState', 'replaceState'].forEach((method) => {
+        const original = history[method];
+        history[method] = function(...args) {
+            const result = original.apply(this, args);
+            check();
+            return result;
+        };
+    });
+    window.addEventListener('popstate', check);
+    window.addEventListener('hashchange', check);
+    // Addresses changed in other ways (e.g. a router that keeps its own reference to history.pushState)
+    setInterval(check, SPOTFIX_WIDGET_WATCH_INTERVAL);
+}
+
+/**
+ * Render the spots list or the opened spot again for the new page, once the site has rendered it.
+ * The site may render the content later than SPOTFIX_PAGE_CHANGE_RENDER_DELAY (e.g. after a request), or render it
+ * again (replacing the highlighted nodes): the page is checked a few more times and rendered again only if a spot
+ * that was not found can be found now, or highlights have disappeared.
+ * Nothing is done if the user has moved on meanwhile: another address, another widget or another view.
+ * @param {CleanTalkWidgetDoboard} widget
+ * @param {string} view
+ * @param {string} pageUrl
+ * @param {int} attempt
+ * @param {int} [highlights] Highlighted nodes after the previous render
+ * @param {string[]} [lostTaskIds] Spots of this page that were not found at the previous check
+ */
+function spotFixRefreshForPage(widget, view, pageUrl, attempt, highlights = 0, lostTaskIds = []) {
+    const delay = SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS[attempt];
+    setTimeout(async () => {
+        // The site may have detached the widget while changing the page: it is put back before the refresh
+        spotFixRestoreDetachedWidget();
+        if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
+            return;
+        }
+        const lostNow = spotFixGetLostSpotsOnPage(widget, view);
+        const needsRender = attempt === 0 || lostTaskIds.some((taskId) => !lostNow.includes(taskId)) ||
+            spotFixCountHighlights() < highlights;
+        if (!needsRender) {
+            // Nothing has changed yet: checked again later
+        } else if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
+            // A re-render would drop the comment being written: only the spot is highlighted again
+            spotFixHighlightOpenedSpot(widget);
+        } else {
+            // The cached view was made before the site rendered the page ("content lost", "No longer relevant")
+            spotFixDropPageCache(widget, view);
+            // Dropped after its requests if a newer render starts (the user closes the widget or opens another view)
+            await widget.createWidgetElement(view, false, false, true);
+        }
+        if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
+            spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
+            spotFixRefreshForPage(widget, view, pageUrl, attempt + 1, Math.max(highlights, spotFixCountHighlights()),
+                spotFixGetLostSpotsOnPage(widget, view));
+        }
+    }, delay);
+}
+
+/**
+ * Highlighted nodes on the page (texts, elements, images)
+ * @return {int}
+ */
+function spotFixCountHighlights() {
+    return document.querySelectorAll('[' + SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE + ']').length;
+}
+
+/**
+ * Is the widget still showing the same view for the same page
+ * @param {CleanTalkWidgetDoboard} widget
+ * @param {string} view
+ * @param {string} pageUrl
+ * @return {boolean}
+ */
+function spotFixIsPageRefreshStillWanted(widget, view, pageUrl) {
+    return spotFixActiveWidget === widget &&
+        widget.socket_type_name === view &&
+        spotFixWatchedPageUrl === pageUrl &&
+        spotFixIsWidgetOpened();
+}
+
+/**
+ * Is the widget opened (a list, an issue or a menu), also while the site has detached it from the page
+ * (spotFixRestoreDetachedWidget puts it back)
+ * @return {boolean}
+ */
+function spotFixIsWidgetOpened() {
+    const selector = '.doboard_task_widget-container';
+    return !!document.querySelector(selector) ||
+        !!(spotFixWidgetContainer && !spotFixWidgetContainer.isConnected &&
+            spotFixWidgetContainer.querySelector(selector));
+}
+
+/**
+ * Forget the cached spots list or opened spot: they show whether the spots were found on the page
+ * @param {CleanTalkWidgetDoboard} widget
+ * @param {string} view
+ */
+function spotFixDropPageCache(widget, view) {
+    if (view === 'concrete_issue') {
+        if (widget.concreteIssueCache) {
+            delete widget.concreteIssueCache[widget.currentActiveTaskId];
+        }
+    } else {
+        widget.htmlCacheTimestamp = 0;
+    }
+}
+
+/**
+ * Has the user started writing a comment in the opened spot: a text or files to attach
+ * @param {CleanTalkWidgetDoboard} widget
+ * @return {boolean}
+ */
+function spotFixHasCommentDraft(widget) {
+    if (widget.fileUploader && typeof widget.fileUploader.hasFiles === 'function' && widget.fileUploader.hasFiles()) {
+        return true;
+    }
+    const editor = window.MessageEditorIframe;
+    if (!editor || typeof editor.getContent !== 'function') {
+        return false;
+    }
+    const container = document.createElement('div');
+    container.innerHTML = editor.getContent() || '';
+    return container.textContent.trim() !== '' || !!container.querySelector('img');
+}
+
+/**
+ * Highlight the spot of the opened issue again, without re-rendering the widget
+ * @param {CleanTalkWidgetDoboard} widget
+ */
+function spotFixHighlightOpenedSpot(widget) {
+    const taskId = widget.currentActiveTaskId;
+    const cache = widget.concreteIssueCache ? widget.concreteIssueCache[taskId] : null;
+    spotFixRemoveHighlights();
+    if (cache && cache.meta && cache.nodePath) {
+        spotFixHighlightElements([{...cache.meta, taskId}], widget);
+    }
+}
+
+/**
+ * Tasks of the spots of this page (the opened one for a concrete issue) that are not found on it
+ * @param {CleanTalkWidgetDoboard} widget
+ * @param {string} view
+ * @return {string[]}
+ */
+function spotFixGetLostSpotsOnPage(widget, view) {
+    const tasks = Array.isArray(widget.allTasksData) ? widget.allTasksData : [];
+    return tasks.filter((task) => {
+        if (view === 'concrete_issue' && String(task.taskId) !== String(widget.currentActiveTaskId)) {
+            return false;
+        }
+        try {
+            return spotFixIsSpotLost(task.taskMeta ? JSON.parse(task.taskMeta) : {});
+        } catch (e) {
+            return false;
+        }
+    }).map((task) => String(task.taskId));
 }
 
 function spotFixRestoreDetachedWidget() {

@@ -1406,7 +1406,9 @@
 
 .doboard_task_widget-text_selection {
     position: relative;
-    display: inline-block;
+    /* inline, not inline-block: a highlight is split into one span per text node,
+       and inline-block would drop the spaces at the span edges */
+    display: inline;
 }
 
 .doboard_task_widget-see-task {
@@ -1450,6 +1452,17 @@
     border: 6px solid transparent;
     border-top-color: #BBC7D1; /* Цвет границы подсказки */
     z-index: -1;
+}
+
+/* A highlight broken into several lines: the tooltip stands over the start of the text (see spotFixHighlightText) */
+.doboard_task_widget-text_selection_tooltip.doboard_task_widget-text_selection_tooltip--multiline {
+    left: 0;
+    transform: none;
+}
+
+.doboard_task_widget-text_selection_tooltip--multiline::after,
+.doboard_task_widget-text_selection_tooltip--multiline::before {
+    left: 12px;
 }
 
 .doboard_task_widget-text_selection_tooltip_icon {
