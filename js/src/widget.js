@@ -852,9 +852,17 @@ class CleanTalkWidgetDoboard {
      * Create widget element
      * @return {HTMLElement} widget element
      */
-    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false) {
+    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, cancellable = false) {
         // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
         spotFixActiveWidget = this;
+        // Every render (closing the widget too) is counted. A cancellable render (the refresh after the page address
+        // has changed, see spotFixRefreshForPage) is dropped after its requests only if a newer render has started
+        // meanwhile: it must not undo what the user has done while it was waiting. The newer render then fills
+        // the widget, so a dropped render never leaves it half-built.
+        this.renderGeneration = (this.renderGeneration || 0) + 1;
+        const renderGeneration = this.renderGeneration;
+        const isStaleRender = () => cancellable &&
+            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this);
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
@@ -955,6 +963,9 @@ class CleanTalkWidgetDoboard {
             const userIdAI = spotfixStorage.getItem('spotfix_user_id') || 0;
             if(userIdAI) {
                 const usersList = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_USERS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
                 this.srcVariables.userAvatar = usersList.find(user => +user?.user_id === +userIdAI)?.avatar?.s || SpotFixSVGLoader.getAsDataURI('iconGuestAvatarDark') || '';
             }
             templateVariables = {...this.srcVariables};
@@ -1318,6 +1329,9 @@ class CleanTalkWidgetDoboard {
                 notificationsRequest,
                 getAllTasks(this.params, this.nonRequesting),
             ]);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
             let activeTasks = [];
             let finishedTasks = [];
 
@@ -1325,6 +1339,9 @@ class CleanTalkWidgetDoboard {
 
             const tasks = this.allTasksData?.length ? this.allTasksData.filter(item => item.task_type !== 'PRIVATE') : [];
             tasksFullDetails = await getTasksFullDetails(this.params, tasks, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
@@ -1730,6 +1747,9 @@ class CleanTalkWidgetDoboard {
             if (this.nonRequesting) {
                 hideContainersSpinner();
                 this.allTasksData = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_TASKS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
             } else {
                 changeSize(container);
             }
@@ -1744,7 +1764,9 @@ class CleanTalkWidgetDoboard {
 
             const currentSessionId = spotfixStorage.getItem('spotfix_session_id') || '';
             const isSessionStateValid = taskCache && (taskCache.sessionId === currentSessionId);
-            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting && isSessionStateValid;
+            // The cached view depends on the page ("content lost" message, the spot link)
+            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting &&
+                isSessionStateValid && taskCache.pageUrl === spotFixNormalizePageUrl(window.location.href);
 
             if (isConcreteCacheValid) {
                 widgetContainer.innerHTML = taskCache.widgetHTML;
@@ -1766,7 +1788,8 @@ class CleanTalkWidgetDoboard {
                 spotFixRemoveHighlights();
                 if (taskCache.meta && taskCache.nodePath) {
                     spotFixHighlightElements([{...taskCache.meta, taskId: currentTaskId}], this);
-                    if (typeof spotFixScrollToNodePath === 'function') {
+                    // A spot of another page has nothing to scroll to here (its path would point to other content)
+                    if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(taskCache.meta.pageURL)) {
                         spotFixScrollToNodePath(taskCache.nodePath, currentTaskId);
                     }
                 }
@@ -1832,6 +1855,9 @@ class CleanTalkWidgetDoboard {
             }
             tasksFullDetails = await getTasksFullDetails(this.params, this.allTasksData, this.currentActiveTaskId, this.nonRequesting);
             const taskDetails = await getTaskFullDetails(tasksFullDetails, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             const taskName = taskDetails.task_type === 'PRIVATE' ? '' : tasksFullDetails.taskName || taskDetails?.issueTitle;
 
@@ -1899,7 +1925,8 @@ class CleanTalkWidgetDoboard {
 
             if (meta && nodePath) {
                 spotFixHighlightElements([{...meta, taskId: currentTaskData.taskId}], this);
-                if (typeof spotFixScrollToNodePath === 'function') {
+                // A spot of another page has nothing to scroll to here (its path would point to other content)
+                if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(meta.pageURL)) {
                     spotFixScrollToNodePath(nodePath, currentTaskData.taskId);
                 }
             }
@@ -2102,7 +2129,8 @@ class CleanTalkWidgetDoboard {
                 issueTitle: templateVariables.issueTitle,
                 meta: meta,
                 nodePath: nodePath,
-                sessionId: spotfixStorage.getItem('spotfix_session_id') || ''
+                sessionId: spotfixStorage.getItem('spotfix_session_id') || '',
+                pageUrl: spotFixNormalizePageUrl(window.location.href),
             };
 
             const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');
