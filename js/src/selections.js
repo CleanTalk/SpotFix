@@ -250,7 +250,7 @@ function spotFixHighlightElements(spotsToBeHighlighted, widgetInstance) {
         }
         const taskId = String(spot.taskId);
         if (seenTasks.has(taskId) ||
-            document.querySelector(spotFixGetHighlightSelector(taskId))) {
+            document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(taskId)}"]`)) {
             return false;
         }
         seenTasks.add(taskId);
@@ -444,12 +444,8 @@ function spotFixFindSpotElement(spot) {
             if (spotFixIsHighlightWrapper(node)) {
                 return NodeFilter.FILTER_SKIP;
             }
-            // Cheap check first: the element text must contain the spot text. A tooltip of another highlight
-            // inside the element breaks its text, so then the text is taken without tooltips (slower)
-            const text = node.querySelector('.' + SPOTFIX_HIGHLIGHT_TOOLTIP_CLASS) ?
-                spotFixGetTextNodes(node).map((textNode) => textNode.data).join('') :
-                node.textContent;
-            return spotFixCollapseText(text).includes(spotText) ?
+            // Cheap check first: the element text (tooltips included) must contain the spot text
+            return spotFixCollapseText(node.textContent).includes(spotText) ?
                 NodeFilter.FILTER_ACCEPT :
                 NodeFilter.FILTER_REJECT;
         },
@@ -514,39 +510,10 @@ function spotFixIsSpotElement(spot, element) {
     }
     const elementText = spotFixCollapseText(spotFixGetTextNodes(element).map((node) => node.data).join(''));
     if (spot.selectedText.trim() === '') {
-        // Without a text the tags only would match any identical block (e.g. another divider at the same path)
-        return elementText === '' && spotFixIsSameEmptyElement(spot, element);
-    }
-    // Another element has the stored id: that one is the spot, not this look-alike. An id that is not on the page
-    // any more is no evidence (sites often generate ids anew on every load)
-    if (spot.elementId && element.id !== spot.elementId && document.getElementById(spot.elementId)) {
-        return false;
+        return elementText === '';
     }
     // Element spots stored by the old code may contain the text of a highlight tooltip
     return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
-}
-
-/**
- * An element spot without a text (e.g. a block of <hr>s): is the element the one of the spot by its stored id
- * and the page text around it. One side of the text is enough (the text on the other side may have been edited);
- * an identical block elsewhere has another text around it. Spots stored without these signals are not checked.
- * @param {object} spot
- * @param {Element} element
- * @return {boolean}
- */
-function spotFixIsSameEmptyElement(spot, element) {
-    if (spot.elementId && element.id !== spot.elementId) {
-        return false;
-    }
-    if (!spotFixHasElementSignals(spot)) {
-        return true;
-    }
-    const context = spotFixGetElementContext(element);
-    // An empty side is no evidence: after the first or the last divider is deleted, another one may have no text
-    // on that side too
-    return (!!spot.elementPrefix && context.elementPrefix === spot.elementPrefix) ||
-        (!!spot.elementSuffix && context.elementSuffix === spot.elementSuffix) ||
-        (!!spot.elementId && element.id === spot.elementId);
 }
 
 /**
@@ -695,7 +662,7 @@ function spotFixLocateText(spot, element) {
             parseInt(spot.endSelectPosition) || 0,
             spot,
         );
-        if (bounds && spotFixIsPageContextAround(spot, text, textNodes, bounds)) {
+        if (bounds) {
             return {type: SPOTFIX_SELECTION_TYPE_TEXT, textNodes, start: bounds.start, end: bounds.end};
         }
     }
@@ -718,59 +685,6 @@ function spotFixLocateText(spot, element) {
         }
     }
     return {type: SPOTFIX_SELECTION_TYPE_TEXT, textNodes: pageTextNodes, start: index, end: index + quote.length};
-}
-
-/**
- * The text found in the element of nodePath: is its stored context not contradicted by the page.
- * When the quote fills the element (e.g. <i>word</i>), the element has no text around it to compare the context
- * with, so any element with the same word would pass: then the context is compared with the page text around it.
- * Accepted if one side matches there, if there is nothing to compare there either, or if the text occurs
- * only once on the page (the context was edited on both sides).
- * @param {object} spot
- * @param {string} text Element text
- * @param {Text[]} textNodes Element text nodes
- * @param {{start: int, end: int}} bounds The text in the element
- * @return {boolean}
- */
-function spotFixIsPageContextAround(spot, text, textNodes, bounds) {
-    const prefix = typeof spot.textPrefix === 'string' ? spot.textPrefix : '';
-    const suffix = typeof spot.textSuffix === 'string' ? spot.textSuffix : '';
-    if (!prefix && !suffix) {
-        return true;
-    }
-    // The element holds the whole stored context around the text: it has been checked there
-    // (a part of it, e.g. the spaces of <span> needle </span>, would let an identical element pass)
-    const hasFullPrefix = !prefix || bounds.start >= prefix.length;
-    const hasFullSuffix = !suffix || text.length - bounds.end >= suffix.length;
-    if (hasFullPrefix && hasFullSuffix) {
-        return true;
-    }
-
-    const quote = text.slice(bounds.start, bounds.end);
-    let position = 0;
-    let startNode = null;
-    let startOffset = 0;
-    for (const node of textNodes) {
-        if (bounds.start < position + node.data.length) {
-            startNode = node;
-            startOffset = bounds.start - position;
-            break;
-        }
-        position += node.data.length;
-    }
-    const pageTextNodes = spotFixGetPageTextNodes();
-    const pageText = pageTextNodes.map((node) => node.data).join('');
-    const pageIndex = startNode ? spotFixGetTextOffset(pageTextNodes, startNode, startOffset) : -1;
-    if (pageIndex < 0 || pageText.slice(pageIndex, pageIndex + quote.length) !== quote) {
-        // The element text is not a part of the page text (e.g. a hidden element): nothing to compare with
-        return true;
-    }
-    const pageBefore = spotFixIsPrefixMatching(pageText, pageIndex, prefix);
-    const pageAfter = spotFixIsSuffixMatching(pageText, pageIndex + quote.length, suffix);
-    if (pageBefore === true || pageAfter === true || spotFixIsContextUnknown(pageBefore, pageAfter, prefix, suffix)) {
-        return true;
-    }
-    return pageText.indexOf(quote) === pageText.lastIndexOf(quote);
 }
 
 /**
@@ -845,30 +759,14 @@ function spotFixHighlightNestedElement(element, taskId) {
 }
 
 /**
- * Remember which task a highlighted node belongs to. One image or element may be the spot of several tasks:
- * the attribute keeps all of them, separated by spaces (see spotFixGetHighlightSelector)
+ * Remember which task a highlighted node belongs to
  * @param {Element} element
  * @param {int|string} taskId
  */
 function spotFixMarkHighlight(element, taskId) {
-    if (taskId === undefined || taskId === null || taskId === '') {
-        return;
+    if (taskId !== undefined && taskId !== null && taskId !== '') {
+        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, String(taskId));
     }
-    const id = String(taskId).trim();
-    const ids = (element.getAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE) || '').split(/\s+/).filter(Boolean);
-    if (id && !ids.includes(id)) {
-        ids.push(id);
-        element.setAttribute(SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE, ids.join(' '));
-    }
-}
-
-/**
- * Selector of the highlighted nodes of the task
- * @param {int|string} taskId
- * @return {string}
- */
-function spotFixGetHighlightSelector(taskId) {
-    return `[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}~="${CSS.escape(String(taskId).trim())}"]`;
 }
 
 /**
@@ -928,7 +826,7 @@ const SPOTFIX_TOOLTIP_MULTILINE_CLASS = 'doboard_task_widget-text_selection_tool
 function spotFixScrollToNodePath(path, taskId) {
     let node = null;
     if (taskId !== undefined && taskId !== null && taskId !== '') {
-        node = document.querySelector(spotFixGetHighlightSelector(taskId));
+        node = document.querySelector(`[${SPOTFIX_HIGHLIGHT_TASK_ATTRIBUTE}="${CSS.escape(String(taskId))}"]`);
     }
     if (!node) {
         node = spotFixRetrieveNodeFromPath(path);
@@ -1152,9 +1050,7 @@ function spotFixNormalizePageUrl(url) {
         if (!/^#!?\//.test(parsed.hash)) {
             parsed.hash = '';
         }
-        // The query is always serialized the same way: deleting a parameter re-encodes the rest (%20 -> +)
-        const search = parsed.searchParams.toString();
-        return parsed.origin + parsed.pathname.replace(/\/+$/, '') + (search ? '?' + search : '') + parsed.hash;
+        return parsed.origin + parsed.pathname.replace(/\/+$/, '') + parsed.search + parsed.hash;
     } catch (e) {
         return String(url);
     }
@@ -1251,7 +1147,7 @@ function spotFixFindQuote(text, quote, spot, insideAnchor) {
     if (prefix || suffix) {
         const before = (i) => spotFixIsPrefixMatching(text, i, prefix);
         const after = (i) => spotFixIsSuffixMatching(text, i + quote.length, suffix);
-        const both = occurrences.filter((i) => spotFixIsContextMatching(before(i), after(i), prefix, suffix));
+        const both = occurrences.filter((i) => (!prefix || before(i)) && (!suffix || after(i)));
         if (both.length === 1) {
             return both[0];
         }
@@ -1315,49 +1211,16 @@ function spotFixIsContextAround(text, quote, index, spot) {
     if (!prefix && !suffix) {
         return true;
     }
-    const before = spotFixIsPrefixMatching(text, index, prefix);
-    const after = spotFixIsSuffixMatching(text, index + quote.length, suffix);
-    return before === true || after === true || spotFixIsContextUnknown(before, after, prefix, suffix);
-}
-
-/**
- * Does the stored context match on both sides: no side mismatches, and at least one side really matches.
- * A side with no text to compare (the spot is at the element edge) is unknown: if both are unknown
- * (e.g. the spot is the whole element text), the context does not contradict the position.
- * @param {boolean|null} before Result of spotFixIsPrefixMatching
- * @param {boolean|null} after Result of spotFixIsSuffixMatching
- * @param {string} prefix
- * @param {string} suffix
- * @return {boolean}
- */
-function spotFixIsContextMatching(before, after, prefix, suffix) {
-    if ((prefix && before === false) || (suffix && after === false)) {
-        return false;
-    }
-    return before === true || after === true || spotFixIsContextUnknown(before, after, prefix, suffix);
-}
-
-/**
- * Is there no text to compare the stored context with on any side that has a stored context
- * @param {boolean|null} before
- * @param {boolean|null} after
- * @param {string} prefix
- * @param {string} suffix
- * @return {boolean}
- */
-function spotFixIsContextUnknown(before, after, prefix, suffix) {
-    return (!prefix || before === null) && (!suffix || after === null);
+    return spotFixIsPrefixMatching(text, index, prefix) || spotFixIsSuffixMatching(text, index + quote.length, suffix);
 }
 
 /**
  * Is the stored text before the spot the same as the text before the position.
  * The context is taken from the page text, so in a short element (e.g. <i>) only its available part is compared.
- * At the start of the text there is nothing to compare: the result is null (unknown), not a match,
- * otherwise any occurrence at the element edge would pass for the spot.
  * @param {string} text
  * @param {int} index Spot start in the text
  * @param {string} prefix
- * @return {boolean|null}
+ * @return {boolean}
  */
 function spotFixIsPrefixMatching(text, index, prefix) {
     if (!prefix) {
@@ -1366,7 +1229,7 @@ function spotFixIsPrefixMatching(text, index, prefix) {
     if (index >= prefix.length) {
         return text.slice(index - prefix.length, index) === prefix;
     }
-    return index === 0 ? null : prefix.endsWith(text.slice(0, index));
+    return prefix.endsWith(text.slice(0, index));
 }
 
 /**
@@ -1374,16 +1237,13 @@ function spotFixIsPrefixMatching(text, index, prefix) {
  * @param {string} text
  * @param {int} end Spot end in the text
  * @param {string} suffix
- * @return {boolean|null}
+ * @return {boolean}
  */
 function spotFixIsSuffixMatching(text, end, suffix) {
     if (!suffix) {
         return false;
     }
     const available = text.slice(end, end + suffix.length);
-    if (available === '') {
-        return null;
-    }
     return available.length === suffix.length ? available === suffix : suffix.startsWith(available);
 }
 
@@ -1465,9 +1325,8 @@ function spotFixIsSpotImage(spot, element) {
     }
     const labelMatches = spotFixGetImageLabel(element) === spot.selectedText;
     if (spotImageUrl) {
-        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only, and only if no image
-        // on the page has the stored address (the image moved) and no other image has the same alt
-        return labelMatches && !!element.alt && spotFixFindSpotImage(spot) === element;
+        // The address has changed (e.g. a CDN parameter): trust a meaningful alt only
+        return labelMatches && !!element.alt;
     }
     return labelMatches;
 }
