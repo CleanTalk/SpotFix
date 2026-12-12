@@ -145,10 +145,12 @@ function spotFixRefreshForPage(widget, view, pageUrl, attempt) {
         if (!spotFixIsPageRefreshStillWanted(widget, view, pageUrl)) {
             return;
         }
-        if (view === 'concrete_issue' && spotFixHasCommentDraft()) {
+        if (view === 'concrete_issue' && spotFixHasCommentDraft(widget)) {
             // A re-render would drop the comment being written: only the spot is highlighted again
             spotFixHighlightOpenedSpot(widget);
         } else {
+            // The cached view was made before the site rendered the page ("content lost", "No longer relevant")
+            spotFixDropPageCache(widget, view);
             await widget.createWidgetElement(view);
         }
         if (attempt + 1 < SPOTFIX_PAGE_CHANGE_RECHECK_DELAYS.length &&
@@ -174,10 +176,29 @@ function spotFixIsPageRefreshStillWanted(widget, view, pageUrl) {
 }
 
 /**
- * Has the user started writing a comment in the opened spot
+ * Forget the cached spots list or opened spot: they show whether the spots were found on the page
+ * @param {CleanTalkWidgetDoboard} widget
+ * @param {string} view
+ */
+function spotFixDropPageCache(widget, view) {
+    if (view === 'concrete_issue') {
+        if (widget.concreteIssueCache) {
+            delete widget.concreteIssueCache[widget.currentActiveTaskId];
+        }
+    } else {
+        widget.htmlCacheTimestamp = 0;
+    }
+}
+
+/**
+ * Has the user started writing a comment in the opened spot: a text or files to attach
+ * @param {CleanTalkWidgetDoboard} widget
  * @return {boolean}
  */
-function spotFixHasCommentDraft() {
+function spotFixHasCommentDraft(widget) {
+    if (widget.fileUploader && typeof widget.fileUploader.hasFiles === 'function' && widget.fileUploader.hasFiles()) {
+        return true;
+    }
     const editor = window.MessageEditorIframe;
     if (!editor || typeof editor.getContent !== 'function') {
         return false;

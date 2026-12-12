@@ -666,7 +666,7 @@ function spotFixLocateText(spot, element) {
             parseInt(spot.endSelectPosition) || 0,
             spot,
         );
-        if (bounds) {
+        if (bounds && spotFixIsPageContextAround(spot, text, textNodes, bounds)) {
             return {type: SPOTFIX_SELECTION_TYPE_TEXT, textNodes, start: bounds.start, end: bounds.end};
         }
     }
@@ -689,6 +689,57 @@ function spotFixLocateText(spot, element) {
         }
     }
     return {type: SPOTFIX_SELECTION_TYPE_TEXT, textNodes: pageTextNodes, start: index, end: index + quote.length};
+}
+
+/**
+ * The text found in the element of nodePath: is its stored context not contradicted by the page.
+ * When the quote fills the element (e.g. <i>word</i>), the element has no text around it to compare the context
+ * with, so any element with the same word would pass: then the context is compared with the page text around it.
+ * Accepted if one side matches there, if there is nothing to compare there either, or if the text occurs
+ * only once on the page (the context was edited on both sides).
+ * @param {object} spot
+ * @param {string} text Element text
+ * @param {Text[]} textNodes Element text nodes
+ * @param {{start: int, end: int}} bounds The text in the element
+ * @return {boolean}
+ */
+function spotFixIsPageContextAround(spot, text, textNodes, bounds) {
+    const prefix = typeof spot.textPrefix === 'string' ? spot.textPrefix : '';
+    const suffix = typeof spot.textSuffix === 'string' ? spot.textSuffix : '';
+    if (!prefix && !suffix) {
+        return true;
+    }
+    const before = spotFixIsPrefixMatching(text, bounds.start, prefix);
+    const after = spotFixIsSuffixMatching(text, bounds.end, suffix);
+    if (!spotFixIsContextUnknown(before, after, prefix, suffix)) {
+        return true;
+    }
+
+    const quote = text.slice(bounds.start, bounds.end);
+    let position = 0;
+    let startNode = null;
+    let startOffset = 0;
+    for (const node of textNodes) {
+        if (bounds.start < position + node.data.length) {
+            startNode = node;
+            startOffset = bounds.start - position;
+            break;
+        }
+        position += node.data.length;
+    }
+    const pageTextNodes = spotFixGetPageTextNodes();
+    const pageText = pageTextNodes.map((node) => node.data).join('');
+    const pageIndex = startNode ? spotFixGetTextOffset(pageTextNodes, startNode, startOffset) : -1;
+    if (pageIndex < 0 || pageText.slice(pageIndex, pageIndex + quote.length) !== quote) {
+        // The element text is not a part of the page text (e.g. a hidden element): nothing to compare with
+        return true;
+    }
+    const pageBefore = spotFixIsPrefixMatching(pageText, pageIndex, prefix);
+    const pageAfter = spotFixIsSuffixMatching(pageText, pageIndex + quote.length, suffix);
+    if (pageBefore === true || pageAfter === true || spotFixIsContextUnknown(pageBefore, pageAfter, prefix, suffix)) {
+        return true;
+    }
+    return pageText.indexOf(quote) === pageText.lastIndexOf(quote);
 }
 
 /**
