@@ -852,21 +852,21 @@ class CleanTalkWidgetDoboard {
      * Create widget element
      * @return {HTMLElement} widget element
      */
-    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, isCancelled = null) {
+    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, cancellable = false) {
         // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
         spotFixActiveWidget = this;
         // Every render (closing the widget too) is counted. A cancellable render (the refresh after the page address
-        // has changed, see spotFixRefreshForPage) is dropped after its requests if another render has started
-        // meanwhile or it is not wanted any more: it must not undo what the user has done while it was waiting.
+        // has changed, see spotFixRefreshForPage) is dropped after its requests only if a newer render has started
+        // meanwhile: it must not undo what the user has done while it was waiting. The newer render then fills
+        // the widget, so a dropped render never leaves it half-built.
         this.renderGeneration = (this.renderGeneration || 0) + 1;
         const renderGeneration = this.renderGeneration;
-        const isStaleRender = () => typeof isCancelled === 'function' &&
-            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this || isCancelled());
+        const isStaleRender = () => cancellable &&
+            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this);
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
-        // A cancellable render keeps the visible widget until it is ready: if it is dropped, nothing is cleared
-        if(!nonRequesting && typeof isCancelled !== 'function') {
+        if(!nonRequesting) {
             widgetContainer.innerHTML = ksesFilter('');
         }
         widgetContainer.removeAttribute('style');
@@ -1788,7 +1788,8 @@ class CleanTalkWidgetDoboard {
                 spotFixRemoveHighlights();
                 if (taskCache.meta && taskCache.nodePath) {
                     spotFixHighlightElements([{...taskCache.meta, taskId: currentTaskId}], this);
-                    if (typeof spotFixScrollToNodePath === 'function') {
+                    // A spot of another page has nothing to scroll to here (its path would point to other content)
+                    if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(taskCache.meta.pageURL)) {
                         spotFixScrollToNodePath(taskCache.nodePath, currentTaskId);
                     }
                 }
@@ -1924,7 +1925,8 @@ class CleanTalkWidgetDoboard {
 
             if (meta && nodePath) {
                 spotFixHighlightElements([{...meta, taskId: currentTaskData.taskId}], this);
-                if (typeof spotFixScrollToNodePath === 'function') {
+                // A spot of another page has nothing to scroll to here (its path would point to other content)
+                if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(meta.pageURL)) {
                     spotFixScrollToNodePath(nodePath, currentTaskData.taskId);
                 }
             }

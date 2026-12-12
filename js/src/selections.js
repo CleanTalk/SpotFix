@@ -517,6 +517,11 @@ function spotFixIsSpotElement(spot, element) {
         // Without a text the tags only would match any identical block (e.g. another divider at the same path)
         return elementText === '' && spotFixIsSameEmptyElement(spot, element);
     }
+    // Another element has the stored id: that one is the spot, not this look-alike. An id that is not on the page
+    // any more is no evidence (sites often generate ids anew on every load)
+    if (spot.elementId && element.id !== spot.elementId && document.getElementById(spot.elementId)) {
+        return false;
+    }
     // Element spots stored by the old code may contain the text of a highlight tooltip
     return elementText === spotFixCollapseText(spot.selectedText) || elementText === spotFixGetElementSpotText(spot);
 }
