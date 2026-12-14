@@ -1,9 +1,54 @@
 const SPOTFIX_NATIVE_SCREENSHOT_SETTLE_DELAY = 300;
-const SPOTFIX_SCREENSHOT_ERROR = 'Unable to take a screenshot due to the site\'s security settings (CORS).';
+const SPOTFIX_SCREENSHOT_ERROR = 'Screenshot is blocked by the site\'s security rules.';
+const SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE = 4000;
+const SPOTFIX_AUTO_SCREENSHOT_TIMEOUT = 15000;
+const SPOTFIX_FONT_URL_REGEXP = /\.(woff2?|ttf|otf|eot)([?#]|$)/i;
 
 /**
- * dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read.
- * The screenshot is not affected, so these messages are muted while a render runs.
+ * Cross-origin images without CORS headers (e.g. avatars on S3) are not requested: the request would fail
+ * anyway and the browser logs a CORS error that can not be muted. Fonts and images with the crossorigin
+ * attribute are always loaded with CORS, so they are safe.
+ *
+ * @param {string} url
+ * @return {boolean}
+ */
+function spotfixIsSafeToFetch(url) {
+    let parsed;
+    try {
+        parsed = new URL(url, document.baseURI);
+    } catch (e) {
+        return false;
+    }
+    if (parsed.protocol === 'data:' || parsed.protocol === 'blob:' || parsed.origin === window.location.origin) {
+        return true;
+    }
+    if (SPOTFIX_FONT_URL_REGEXP.test(parsed.pathname)) {
+        return true;
+    }
+    return Array.from(document.querySelectorAll('img[crossorigin]'))
+        .some((img) => img.currentSrc === parsed.href || img.src === parsed.href);
+}
+
+/**
+ * @param {object} lib - domtoimage
+ */
+function spotfixDomToImageSkipCrossOrigin(lib) {
+    const util = lib?.impl?.util;
+    if (!util || typeof util.getAndEncode !== 'function' || util.getAndEncode.spotfixWrapped) {
+        return;
+    }
+    const originalGetAndEncode = util.getAndEncode;
+    const wrapped = (url, ...rest) => {
+        return spotfixIsSafeToFetch(url) ? originalGetAndEncode.call(util, url, ...rest) : Promise.resolve('');
+    };
+    wrapped.spotfixWrapped = true;
+    util.getAndEncode = wrapped;
+}
+
+/**
+ * dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read
+ * and for every resource it cannot download. The screenshot is not affected (the resource is just empty),
+ * so these messages are muted while a render runs.
  * Renders can overlap (automatic capture and the screenshot button), so the filter is shared
  * and reference-counted: the original console.error comes back when the last render settles.
  */
@@ -21,7 +66,8 @@ const spotfixDomToImageConsoleFilter = {
             const originalConsoleError = console.error;
             this.originalConsoleError = originalConsoleError;
             this.filteredConsoleError = function(...args) {
-                if (typeof args[0] === 'string' && args[0].startsWith('domtoimage: Error while reading CSS rules')) {
+                if (typeof args[0] === 'string' && (args[0].startsWith('domtoimage: Error while reading CSS rules') ||
+                    args[0].startsWith('cannot fetch resource:') || args[0].startsWith('timeout of '))) {
                     return;
                 }
                 return originalConsoleError.apply(console, args);
@@ -525,10 +571,10 @@ class FileUploader {
     }
 
     /**
-    * Make a screenshot and add it as a file
-    * @returns {Promise<void>}
-    */
-
+     * Shows an error toast at the bottom of the page.
+     *
+     * @param {string} message
+     */
     showErrorNotification(message) {
         const toast = document.createElement('div');
         toast.textContent = message;
@@ -640,23 +686,18 @@ class FileUploader {
     }
 
     /**
-     * Takes a real screenshot via getDisplayMedia and attaches it.
-     * Used as a fallback when the usual screenshot failed after the user pressed the screenshot button.
-     * Failures are only logged: no notifications are shown.
+     * @return {Promise<boolean>}
      */
     async makeNativeScreenshot() {
-        // The browser opens its dialog only shortly after a user click. If the usual screenshot took too long,
-        // the click is "expired" and the dialog can not be opened.
-        if (navigator.userActivation && !navigator.userActivation.isActive) {
-            console.log('SpotFix: Native screenshot skipped: the user click has expired.');
-            return;
+        if (!this.canCaptureNatively() || (navigator.userActivation && !navigator.userActivation.isActive)) {
+            return false;
         }
         try {
             const blob = await this.captureNativeScreenshot();
             this.addScreenshotFile(blob);
+            return true;
         } catch (error) {
-            // Cancelled by the user, blocked by the site, etc.
-            console.log('SpotFix: Native screenshot failed.', error?.name || error);
+            return false;
         }
     }
 
@@ -704,8 +745,15 @@ class FileUploader {
         const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
 
         if (domtoimageLib) {
+            spotfixDomToImageSkipCrossOrigin(domtoimageLib);
             const releaseConsoleFilter = spotfixDomToImageConsoleFilter.acquire();
             let renderStarted = false;
+
+            // The render blocks the page, so a timer can not stop it in time. dom-to-image calls the filter
+            // for every node: past the deadline the filter throws and the render stops.
+            // The button has a short limit: the browser opens the native dialog only ~5 s after the click.
+            const deadline = Date.now() +
+                (tryNative ? SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE : SPOTFIX_AUTO_SCREENSHOT_TIMEOUT);
 
             try {
                 const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
@@ -717,6 +765,9 @@ class FileUploader {
                         backgroundColor: bgColor
                     },
                     filter: (node) => {
+                        if (Date.now() > deadline) {
+                            throw new Error('SpotFix: screenshot render timeout');
+                        }
                         if (node.classList && node.classList.contains('doboard_task_widget')) return false;
                         if (node.tagName === 'NOSCRIPT' || node.tagName === 'IFRAME') return false;
                         return true;
@@ -726,28 +777,30 @@ class FileUploader {
                 renderStarted = true;
                 Promise.resolve(renderPromise).then(releaseConsoleFilter, releaseConsoleFilter);
 
-                const timeoutPromise = new Promise((_, reject) => {
-                    setTimeout(() => reject(new Error('Timeout: dom-to-image. CORS')), 8000);
-                });
-
-                blob = await Promise.race([renderPromise, timeoutPromise]);
-
-                if (!blob || (blob && blob.size < 100)) {
-                    throw new Error('Blob is null or too small, render likely failed due to CORS');
+                if (tryNative) {
+                    const timeoutPromise = new Promise((resolve) => {
+                        setTimeout(() => resolve(null), SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE);
+                    });
+                    blob = await Promise.race([renderPromise, timeoutPromise]);
+                } else {
+                    blob = await renderPromise;
                 }
-
             } catch (error) {
                 // The render failed before it started: nothing else will release the filter
                 if (!renderStarted) releaseConsoleFilter();
-                if (tryNative && this.canCaptureNatively()) {
-                    await this.makeNativeScreenshot();
-                } else if (showError) {
-                    this.showErrorNotification(SPOTFIX_SCREENSHOT_ERROR);
-                }
-                return;
+                blob = null;
             }
         }
 
-        this.addScreenshotFile(blob);
+        if (blob && blob.size >= 100) {
+            this.addScreenshotFile(blob);
+            return;
+        }
+        if (tryNative && await this.makeNativeScreenshot()) {
+            return;
+        }
+        if (showError) {
+            this.showErrorNotification(SPOTFIX_SCREENSHOT_ERROR);
+        }
     }
 }

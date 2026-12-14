@@ -1145,15 +1145,17 @@ class CleanTalkWidgetDoboard {
                     }
                 }
 
-                if (!this?.nonRequesting && this?.fileUploader?.makeScreenshot && typeof this?.fileUploader?.makeScreenshot === 'function') {
-
+                // The automatic screenshot blocks the page while it renders, so it starts after the editor is loaded
+                const makeAutoScreenshot = () => {
+                    if (this?.nonRequesting || typeof this?.fileUploader?.makeScreenshot !== 'function') {
+                        return;
+                    }
                     setTimeout(() => {
                         this.fileUploader.makeScreenshot(false).catch((screenshotError) => {
                             console.error('SpotFix: Failed to capture automatic screenshot on open:', screenshotError);
                         });
                     }, 300);
-
-                }
+                };
 
                 const savedDescription = spotfixStorage.getItem('spotfix-description-ls') || '';
                 const fileUploaderDesc = this.fileUploader;
@@ -1185,7 +1187,7 @@ class CleanTalkWidgetDoboard {
                         },
                     }).catch(function(error) {
                         console.error('Failed to create description editor:', error);
-                    });
+                    }).then(makeAutoScreenshot);
                 }
 
                 const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');
