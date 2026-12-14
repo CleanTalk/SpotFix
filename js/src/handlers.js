@@ -112,7 +112,7 @@ async function getUserDetails(params, nonRequesting = false) {
     }
 }
 
-const SPOTFIX_EMPTY_DESCRIPTION_ERROR = 'Please provide at least a few words describing the issue.';
+const SPOTFIX_EMPTY_DESCRIPTION_ERROR = 'Please describe the issue.';
 const SPOTFIX_INITIAL_COMMENT_ATTEMPTS = 3;
 let spotFixTaskWithoutComment = null;
 

@@ -297,6 +297,7 @@ class CleanTalkWidgetDoboard {
                 this.isSubmittingTask = true;
                 submitButton.disabled = true;
                 submitButton.innerText = ksesFilter('Creating spot...');
+                this.showSendingSpotOverlay();
 
                 const techDataPromise = spotfixCollectTechData(this.getTechDataOptions()).catch((techErr) => {
                     console.error('SpotFix: Failed to collect technical data:', techErr);
@@ -401,11 +402,36 @@ class CleanTalkWidgetDoboard {
                     throw error;
                 } finally {
                     this.isSubmittingTask = false;
+                    this.hideSendingSpotOverlay();
                     submitButton.style.cursor = 'pointer';
                     this.updateCreateTaskSubmitState(this.getCreateTaskDescription(taskDescription));
                 }
             });
         }
+    }
+
+    showSendingSpotOverlay() {
+        const content = document.querySelector('.doboard_task_widget-create_issue');
+        if (!content || content.querySelector('.doboard_task_widget-sending_spot')) {
+            return;
+        }
+        const overlay = document.createElement('div');
+        overlay.className = 'doboard_task_widget-sending_spot';
+        overlay.style.top = content.scrollTop + 'px';
+        overlay.style.height = content.clientHeight + 'px';
+        overlay.innerHTML = '<div class="doboard_task_widget-spinner_for_containers"></div>' +
+            '<span>Sending your spot...</span>';
+        content.classList.add('doboard_task_widget-sending_spot-active');
+        content.appendChild(overlay);
+    }
+
+    hideSendingSpotOverlay() {
+        const content = document.querySelector('.doboard_task_widget-create_issue');
+        if (!content) {
+            return;
+        }
+        content.querySelector('.doboard_task_widget-sending_spot')?.remove();
+        content.classList.remove('doboard_task_widget-sending_spot-active');
     }
 
     getTechDataOptions() {
@@ -852,7 +878,17 @@ class CleanTalkWidgetDoboard {
      * Create widget element
      * @return {HTMLElement} widget element
      */
-    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false) {
+    async createWidgetElement(type, nonRequesting = false, showOnlyCurrentPage = false, cancellable = false) {
+        // The widget on the screen: re-rendered when the page address changes (see spotFixWatchPageChange)
+        spotFixActiveWidget = this;
+        // Every render (closing the widget too) is counted. A cancellable render (the refresh after the page address
+        // has changed, see spotFixRefreshForPage) is dropped after its requests only if a newer render has started
+        // meanwhile: it must not undo what the user has done while it was waiting. The newer render then fills
+        // the widget, so a dropped render never leaves it half-built.
+        this.renderGeneration = (this.renderGeneration || 0) + 1;
+        const renderGeneration = this.renderGeneration;
+        const isStaleRender = () => cancellable &&
+            (renderGeneration !== this.renderGeneration || spotFixActiveWidget !== this);
         const widgetContainer = document.querySelector('.doboard_task_widget') ? document.querySelector('.doboard_task_widget') : document.createElement('div');
         widgetContainer.className = 'doboard_task_widget';
 
@@ -953,6 +989,9 @@ class CleanTalkWidgetDoboard {
             const userIdAI = spotfixStorage.getItem('spotfix_user_id') || 0;
             if(userIdAI) {
                 const usersList = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_USERS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
                 this.srcVariables.userAvatar = usersList.find(user => +user?.user_id === +userIdAI)?.avatar?.s || SpotFixSVGLoader.getAsDataURI('iconGuestAvatarDark') || '';
             }
             templateVariables = {...this.srcVariables};
@@ -1014,7 +1053,7 @@ class CleanTalkWidgetDoboard {
                 ? this.allTasksData.filter(task => {
                     try {
                         const meta = task.taskMeta ? JSON.parse(task.taskMeta) : {};
-                        return meta.pageURL === window.location.href;
+                        return spotFixIsCurrentPageUrl(meta.pageURL);
                     } catch (e) { return false; }
                 }).length
                 : 0;
@@ -1132,15 +1171,24 @@ class CleanTalkWidgetDoboard {
                     }
                 }
 
-                if (!this?.nonRequesting && this?.fileUploader?.makeScreenshot && typeof this?.fileUploader?.makeScreenshot === 'function') {
-
+                // The automatic screenshot blocks the page while it renders, so it starts after the editor is loaded
+                // The form may be closed or replaced while the editor loads: then no screenshot is taken.
+                const autoScreenshotUploader = this?.fileUploader;
+                const isFormActive = () => !this?.nonRequesting && this?.fileUploader === autoScreenshotUploader &&
+                    typeof autoScreenshotUploader?.isAttached === 'function' && autoScreenshotUploader.isAttached();
+                const makeAutoScreenshot = () => {
+                    if (!isFormActive()) {
+                        return;
+                    }
                     setTimeout(() => {
-                        this.fileUploader.makeScreenshot(false).catch((screenshotError) => {
+                        if (!isFormActive()) {
+                            return;
+                        }
+                        autoScreenshotUploader.makeScreenshot(false).catch((screenshotError) => {
                             console.error('SpotFix: Failed to capture automatic screenshot on open:', screenshotError);
                         });
                     }, 300);
-
-                }
+                };
 
                 const savedDescription = spotfixStorage.getItem('spotfix-description-ls') || '';
                 const fileUploaderDesc = this.fileUploader;
@@ -1172,7 +1220,7 @@ class CleanTalkWidgetDoboard {
                         },
                     }).catch(function(error) {
                         console.error('Failed to create description editor:', error);
-                    });
+                    }).then(makeAutoScreenshot);
                 }
 
                 const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');
@@ -1252,7 +1300,8 @@ class CleanTalkWidgetDoboard {
             const nowAI = Date.now();
             const currentSessionIdAI = spotfixStorage.getItem('spotfix_session_id') || '';
             const isSessionStateValidAI = (this.cachedSessionIdAI === currentSessionIdAI);
-            const isCacheValid = this.htmlCacheTimestamp && (nowAI - this.htmlCacheTimestamp < 60000) && isSessionStateValidAI;
+            const isCacheValid = this.htmlCacheTimestamp && (nowAI - this.htmlCacheTimestamp < 60000) &&
+                isSessionStateValidAI && this.cachedPageUrl === spotFixNormalizePageUrl(window.location.href);
 
             if (isCacheValid && this.cachedHTML && !this.nonRequesting) {
                 const issuesContainer = document.querySelector(".doboard_task_widget-all_issues-container");
@@ -1279,10 +1328,11 @@ class CleanTalkWidgetDoboard {
                         finishedContainer.classList.toggle('expanded');
                         finishedHeader.classList.toggle('expanded');
 
+                        // The previous highlights are removed first: the same spot must not be wrapped twice
+                        spotFixRemoveHighlights();
                         if (finishedContainer.classList.contains('expanded')) {
                             spotFixHighlightElements(this.cachedSpotsToBeHighlighted, this);
                         } else {
-                            spotFixRemoveHighlights();
                             spotFixHighlightElements(this.cachedSpotsToBeHighlighted.filter(item => !item.isFixed), this);
                         }
 
@@ -1314,6 +1364,9 @@ class CleanTalkWidgetDoboard {
                 notificationsRequest,
                 getAllTasks(this.params, this.nonRequesting),
             ]);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
             let activeTasks = [];
             let finishedTasks = [];
 
@@ -1321,20 +1374,33 @@ class CleanTalkWidgetDoboard {
 
             const tasks = this.allTasksData?.length ? this.allTasksData.filter(item => item.task_type !== 'PRIVATE') : [];
             tasksFullDetails = await getTasksFullDetails(this.params, tasks, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
-                const currentURL = window.location.href;
+                const getTime = (value) => {
+                    const time = new Date(value).getTime();
+                    return isNaN(time) ? 0 : time;
+                };
+                const getCreatedTime = (task) => task.taskCreated ? getTime(task.taskCreated) : Infinity;
+                const byCreatedDesc = (a, b) => {
+                    const aTime = getCreatedTime(a);
+                    const bTime = getCreatedTime(b);
+                    if (aTime !== bTime) return aTime < bTime ? 1 : -1;
+                    return (+b.taskId || 0) - (+a.taskId || 0);
+                };
                 const sortedTasks = tasks.sort((a, b) => {
-                    const aIsHere = JSON.parse(a.taskMeta)?.pageURL === currentURL ? 1 : 0;
-                    const bIsHere = JSON.parse(b.taskMeta)?.pageURL === currentURL ? 1 : 0;
-                    return bIsHere - aIsHere;
+                    const aIsHere = spotFixIsCurrentPageUrl(JSON.parse(a.taskMeta)?.pageURL) ? 1 : 0;
+                    const bIsHere = spotFixIsCurrentPageUrl(JSON.parse(b.taskMeta)?.pageURL) ? 1 : 0;
+                    return (bIsHere - aIsHere) || byCreatedDesc(a, b);
                 });
 
                 activeTasks = sortedTasks.filter(task => task.taskStatus !== 'DONE');
                 finishedTasks = sortedTasks
                     .filter(task => task.taskStatus === 'DONE')
-                    .sort((a, b) => new Date(b.taskLastUpdate) - new Date(a.taskLastUpdate));
+                    .sort((a, b) => getTime(b.taskLastUpdate) - getTime(a.taskLastUpdate));
 
                 const container = document.querySelector(".doboard_task_widget-all_issues-container");
                 if (container) {
@@ -1375,18 +1441,19 @@ class CleanTalkWidgetDoboard {
                         }
                     }
 
-                    if (currentPageURL === window.location.href) {
+                    if (spotFixIsCurrentPageUrl(currentPageURL)) {
                         issuesQuantityOnPage++;
                         taskNodePath = taskData ? taskData.nodePath : '';
                     }
 
-                    if (!showOnlyCurrentPage || currentPageURL === window.location.href) {
+                    if (!showOnlyCurrentPage || spotFixIsCurrentPageUrl(currentPageURL)) {
                         const taskFullDetails = getTaskFullDetails(tasksFullDetails, taskId);
                         const avatarData = getAvatarData(taskFullDetails);
                         const hasUpdates = !!(notifications?.find(item => +item?.task_id === elTask?.taskId));
                         const isDone = elTask.taskStatus === 'DONE';
                         const meta = JSON.parse(elTask.taskMeta);
-                        const isNoRelevant = meta.pageURL && meta.pageURL === window.location.href && meta.nodePath && !spotFixRetrieveNodeFromPath(meta.nodePath);
+                        // Lost when the spot itself is not found, even if its path points to some element
+                        const isNoRelevant = spotFixIsSpotLost(meta);
                         const isTaskWithoutReference = !meta?.pageURL;
 
                         const elementBgCSSClass = isFinishedGroup
@@ -1472,10 +1539,11 @@ class CleanTalkWidgetDoboard {
                             finishedContainer.classList.toggle('expanded');
                             finishedHeader.classList.toggle('expanded');
 
+                            // The previous highlights are removed first: the same spot must not be wrapped twice
+                            spotFixRemoveHighlights();
                             if (finishedContainer.classList.contains('expanded')) {
                                 spotFixHighlightElements(spotsToBeHighlighted, this);
                             } else {
-                                spotFixRemoveHighlights();
                                 spotFixHighlightElements(spotsToBeHighlighted.filter(item => !item.isFixed), this);
                             }
 
@@ -1498,10 +1566,11 @@ class CleanTalkWidgetDoboard {
                 this.savedIssuesQuantityOnPage = issuesQuantityOnPage;
                 this.savedIssuesQuantityAll = tasks.length;
                 const finishedSpotsListHeader = document.getElementById('finishedTasksHeader');
+                // The previous highlights are removed first: the same spot must not be wrapped twice
+                spotFixRemoveHighlights();
                 if (finishedSpotsListHeader?.classList?.contains('expanded')) {
                     spotFixHighlightElements(spotsToBeHighlighted, this);
                 } else {
-                    spotFixRemoveHighlights();
                     spotFixHighlightElements(spotsToBeHighlighted.filter(item => !item.isFixed), this);
                 }
                 const headerSpan = document.querySelector('.doboard_task_widget-header span');
@@ -1531,6 +1600,8 @@ class CleanTalkWidgetDoboard {
                 this.cachedSpotsToBeHighlighted = spotsToBeHighlighted;
                 this.htmlCacheTimestamp = Date.now();
                 this.cachedSessionIdAI = spotfixStorage.getItem('spotfix_session_id') || '';
+                // The list depends on the page (spots of this page first, counters, "No longer relevant")
+                this.cachedPageUrl = spotFixNormalizePageUrl(window.location.href);
             }
 
             this.bindIssuesClick();
@@ -1722,6 +1793,9 @@ class CleanTalkWidgetDoboard {
             if (this.nonRequesting) {
                 hideContainersSpinner();
                 this.allTasksData = await spotfixIndexedDB.getAll(SPOTFIX_TABLE_TASKS);
+                if (isStaleRender()) {
+                    return widgetContainer;
+                }
             } else {
                 changeSize(container);
             }
@@ -1736,7 +1810,9 @@ class CleanTalkWidgetDoboard {
 
             const currentSessionId = spotfixStorage.getItem('spotfix_session_id') || '';
             const isSessionStateValid = taskCache && (taskCache.sessionId === currentSessionId);
-            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting && isSessionStateValid;
+            // The cached view depends on the page ("content lost" message, the spot link)
+            const isConcreteCacheValid = taskCache && (nowCI - taskCache.timestamp < 15000) && !this.nonRequesting &&
+                isSessionStateValid && taskCache.pageUrl === spotFixNormalizePageUrl(window.location.href);
 
             if (isConcreteCacheValid) {
                 widgetContainer.innerHTML = taskCache.widgetHTML;
@@ -1751,15 +1827,16 @@ class CleanTalkWidgetDoboard {
 
                 const issueTitleElement = document.querySelector('.doboard_task_widget-issue-title-text');
                 if (issueTitleElement) {
-                    issueTitleElement.innerText = ksesFilter(taskCache.issueTitle);
+                    issueTitleElement.innerText = spotfixHtmlToText(taskCache.issueTitle);
                     issueTitleElement.title = issueTitleElement.innerText;
                 }
 
                 spotFixRemoveHighlights();
                 if (taskCache.meta && taskCache.nodePath) {
                     spotFixHighlightElements([{...taskCache.meta, taskId: currentTaskId}], this);
-                    if (typeof spotFixScrollToNodePath === 'function') {
-                        spotFixScrollToNodePath(taskCache.nodePath);
+                    // A spot of another page has nothing to scroll to here (its path would point to other content)
+                    if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(taskCache.meta.pageURL)) {
+                        spotFixScrollToNodePath(taskCache.nodePath, currentTaskId);
                     }
                 }
 
@@ -1824,12 +1901,15 @@ class CleanTalkWidgetDoboard {
             }
             tasksFullDetails = await getTasksFullDetails(this.params, this.allTasksData, this.currentActiveTaskId, this.nonRequesting);
             const taskDetails = await getTaskFullDetails(tasksFullDetails, this.currentActiveTaskId, this.nonRequesting);
+            if (isStaleRender()) {
+                return widgetContainer;
+            }
 
             const taskName = taskDetails.task_type === 'PRIVATE' ? '' : tasksFullDetails.taskName || taskDetails?.issueTitle;
 
             const issueTitleElement = document.querySelector('.doboard_task_widget-issue-title-text');
             if (issueTitleElement) {
-                issueTitleElement.innerText = ksesFilter(taskName || '');
+                issueTitleElement.innerText = spotfixHtmlToText(taskName || '');
                 issueTitleElement.title = issueTitleElement.innerText;
             }
 
@@ -1863,7 +1943,7 @@ class CleanTalkWidgetDoboard {
             }
 
             if (meta && (isPageUrlString || issueLinkElement)) {
-                if (meta.pageURL && meta.pageURL === window.location.href && meta.nodePath && !spotFixRetrieveNodeFromPath(meta.nodePath)) {
+                if (spotFixIsSpotLost(meta)) {
                     templateVariables.taskFormattedPageUrl = `<span>The link to the content has been lost because the content was changed, deleted, or moved to another URL.</span>`;
                 } else if (meta?.pageURL) {
                     const safeUrl = this.escapeHtml(getSafeUrl(meta.pageURL));
@@ -1891,8 +1971,9 @@ class CleanTalkWidgetDoboard {
 
             if (meta && nodePath) {
                 spotFixHighlightElements([{...meta, taskId: currentTaskData.taskId}], this);
-                if (typeof spotFixScrollToNodePath === 'function') {
-                    spotFixScrollToNodePath(nodePath);
+                // A spot of another page has nothing to scroll to here (its path would point to other content)
+                if (typeof spotFixScrollToNodePath === 'function' && spotFixIsCurrentPageUrl(meta.pageURL)) {
+                    spotFixScrollToNodePath(nodePath, currentTaskData.taskId);
                 }
             }
 
@@ -2094,7 +2175,8 @@ class CleanTalkWidgetDoboard {
                 issueTitle: templateVariables.issueTitle,
                 meta: meta,
                 nodePath: nodePath,
-                sessionId: spotfixStorage.getItem('spotfix_session_id') || ''
+                sessionId: spotfixStorage.getItem('spotfix_session_id') || '',
+                pageUrl: spotFixNormalizePageUrl(window.location.href),
             };
 
             const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');
@@ -2398,9 +2480,8 @@ class CleanTalkWidgetDoboard {
                     nodePath = null;
                 }
 
-                if (nodePath) {
-                    spotFixScrollToNodePath(nodePath);
-                }
+                // The spot may have moved on the page: its highlight (found by the task) is preferred to the path
+                spotFixScrollToNodePath(nodePath, item.getAttribute('data-task-id'));
 
                 this.currentActiveTaskId = item.getAttribute('data-task-id');
                 await this.showOneTask();
@@ -2421,7 +2502,7 @@ class CleanTalkWidgetDoboard {
 
         if (taskHighlightData) {
             spotFixRemoveHighlights();
-            spotFixHighlightElements([taskHighlightData], this)
+            spotFixHighlightElements([{...taskHighlightData, taskId: this.currentActiveTaskId}], this);
             this.positionWidgetContainer();
         }
 
