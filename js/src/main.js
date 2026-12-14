@@ -233,7 +233,6 @@ function spotFixHasCommentDraft(widget) {
     if (!editor || typeof editor.getContent !== 'function') {
         return false;
     }
-    // An inert template: images and handlers in the draft are not loaded or run here
     const template = document.createElement('template');
     template.innerHTML = editor.getContent() || '';
     const container = template.content;
@@ -723,7 +722,7 @@ function spotfixIsSafeAttrUrl(value, isImageSrc) {
 }
 
 /**
- * Remove positioning and loads of external resources (url(), image-set()) from the inline style of user content
+ * Remove positioning from the inline style of user content
  * @param {HTMLElement} node
  */
 function spotfixStripUnsafeUserStyles(node) {
@@ -732,7 +731,6 @@ function spotfixStripUnsafeUserStyles(node) {
         node.removeAttribute('style');
         return;
     }
-    // Values that load something from outside: a viewer's browser would request the author's server
     const loadsExternal = (prop) => /url\(|image-set\(/i.test(style.getPropertyValue(prop));
     const unsafeProps = [...style].filter((prop) => SPOTFIX_USER_STYLE_DENYLIST.includes(prop) || loadsExternal(prop));
     const hasUnsafe = unsafeProps.length > 0 ||
