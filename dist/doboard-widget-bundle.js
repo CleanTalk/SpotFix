@@ -8969,7 +8969,8 @@ class SpotFixImageEditor {
         const onSave = this.onSave;
         this.canvas.toBlob((blob) => {
             this.close();
-            if (blob && typeof onSave === 'function') {
+            // A null blob (encoding failed) is passed on too: the uploader then removes the unedited original
+            if (typeof onSave === 'function') {
                 onSave(blob);
             }
         }, 'image/png');
@@ -9396,7 +9397,15 @@ class FileUploader {
      */
     addImageEditControls(fileItem, fileData) {
         const {file, id} = fileData;
-        const openEditor = () => SpotFixImageEditor.open(file, (blob) => this.replaceFileWithImage(id, blob));
+        // A previous edit of this image may still be compressing: wait for it and open the current file,
+        // otherwise the editor gets the old image and the older result may overwrite the newer one.
+        const openEditor = async () => {
+            await this.waitForPendingEdits();
+            const current = this.files.find((f) => f.id === id)?.file;
+            if (current) {
+                SpotFixImageEditor.open(current, (blob) => this.replaceFileWithImage(id, blob));
+            }
+        };
 
         const thumbUrl = URL.createObjectURL(file);
         const thumb = document.createElement('img');
@@ -9756,10 +9765,14 @@ class FileUploader {
      */
     async captureNativeScreenshot() {
         // Hide the widget before the stream starts, so it never gets into the frame.
+        // Opacity too: some children (tech data checkboxes) force "visibility: visible" and would stay in the frame.
+        const hiddenProps = ['visibility', 'opacity'];
         const hidden = [];
         document.querySelectorAll(`.doboard_task_widget, .${SPOTFIX_SCREENSHOT_NOTICE_CLASS}`).forEach((el) => {
-            hidden.push([el, el.style.getPropertyValue('visibility'), el.style.getPropertyPriority('visibility')]);
+            hidden.push([el, hiddenProps.map((prop) =>
+                [prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)])]);
             el.style.setProperty('visibility', 'hidden', 'important');
+            el.style.setProperty('opacity', '0', 'important');
         });
 
         let stream = null;
@@ -9801,13 +9814,13 @@ class FileUploader {
                 stream.getTracks().forEach((track) => track.stop());
             }
             video.srcObject = null;
-            hidden.forEach(([el, value, priority]) => {
+            hidden.forEach(([el, saved]) => saved.forEach(([prop, value, priority]) => {
                 if (value) {
-                    el.style.setProperty('visibility', value, priority);
+                    el.style.setProperty(prop, value, priority);
                 } else {
-                    el.style.removeProperty('visibility');
+                    el.style.removeProperty(prop);
                 }
-            });
+            }));
         }
     }
 

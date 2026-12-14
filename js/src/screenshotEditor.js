@@ -608,7 +608,8 @@ class SpotFixImageEditor {
         const onSave = this.onSave;
         this.canvas.toBlob((blob) => {
             this.close();
-            if (blob && typeof onSave === 'function') {
+            // A null blob (encoding failed) is passed on too: the uploader then removes the unedited original
+            if (typeof onSave === 'function') {
                 onSave(blob);
             }
         }, 'image/png');
