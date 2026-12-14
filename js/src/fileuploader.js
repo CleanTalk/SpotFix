@@ -153,6 +153,9 @@ class FileUploader {
         /** @type {Array<{id: string, file: File}>} */
         this.files = [];
 
+        /** @type {Set<Promise>} Edited images that are still being put into the list */
+        this.pendingEdits = new Set();
+
         /** @type {number} Maximum allowed file size in bytes */
         this.maxFileSize = 5 * 1024 * 1024; // 5MB
 
@@ -425,15 +428,40 @@ class FileUploader {
 
     /**
      * Replaces a file in the list with the edited image (PNG, or JPEG if PNG does not fit into the limits).
+     * Until the replacement ends, sending waits for it (see waitForPendingEdits). If the edited image can not
+     * be used, the original is removed from the list: it may contain what the user has just blurred.
      *
      * @param {string} fileId
      * @param {Blob} blob - edited PNG
+     * @return {Promise<void>}
      */
-    async replaceFileWithImage(fileId, blob) {
+    replaceFileWithImage(fileId, blob) {
+        const task = this.applyEditedImage(fileId, blob)
+            .catch(() => 'Unable to save the edited image.')
+            .then((error) => {
+                if (error && this.files.some((f) => f.id === fileId)) {
+                    this.files = this.files.filter((f) => f.id !== fileId);
+                    this.renderFileList();
+                    this.showError(`${error} The image was removed from the attachments.`);
+                }
+            });
+        this.pendingEdits.add(task);
+        return task.finally(() => this.pendingEdits.delete(task));
+    }
+
+    /**
+     * @param {string} fileId
+     * @param {Blob} blob - edited PNG
+     * @return {Promise<string|null>} error message, or null when the file is replaced or no longer in the list
+     */
+    async applyEditedImage(fileId, blob) {
         const findOld = () => this.files.find((f) => f.id === fileId)?.file;
         let oldFile = findOld();
-        if (!oldFile || !blob) {
-            return;
+        if (!oldFile) {
+            return null;
+        }
+        if (!blob) {
+            return 'Unable to save the edited image.';
         }
         const image = await spotfixFitImage(blob,
             Math.min(this.maxFileSize, this.maxTotalSize - this.getTotalSize() + oldFile.size));
@@ -441,25 +469,34 @@ class FileUploader {
         // The list may have changed while the image was compressed
         oldFile = findOld();
         if (!oldFile) {
-            return;
+            return null;
         }
         const index = this.files.findIndex((f) => f.id === fileId);
         const name = String(oldFile.name).replace(/\.[^.]+$/, '') + '.' + spotfixImageExtension(image.type);
         const newFile = new File([image], name, {type: image.type || 'image/png', lastModified: Date.now()});
 
         if (newFile.size > this.maxFileSize) {
-            this.showError(`File "${newFile.name}" is too large. ` +
-                `Maximum size: ${this.formatFileSize(this.maxFileSize)}`);
-            return;
+            return `File "${newFile.name}" is too large. Maximum size: ${this.formatFileSize(this.maxFileSize)}.`;
         }
         if (this.getTotalSize() - oldFile.size + newFile.size > this.maxTotalSize) {
-            this.showError(`Total files size exceeded. Maximum: ${this.formatFileSize(this.maxTotalSize)}`);
-            return;
+            return `Total files size exceeded. Maximum: ${this.formatFileSize(this.maxTotalSize)}.`;
         }
 
         this.files[index] = {id: fileId, file: newFile};
         this.clearError();
         this.renderFileList();
+        return null;
+    }
+
+    /**
+     * Waits until all edited images are put into the list, so the originals are never sent instead of them.
+     *
+     * @return {Promise<void>}
+     */
+    async waitForPendingEdits() {
+        while (this.pendingEdits.size) {
+            await Promise.all(Array.from(this.pendingEdits));
+        }
     }
 
     /**
@@ -581,6 +618,8 @@ class FileUploader {
      * @returns {Promise<object>} Upload results
      */
     async sendAttachmentsForComment(params, sessionId, commentId) {
+        await this.waitForPendingEdits();
+
         /** @type {object} */
         const results = {
             preparedFilesCount: this.files.length,
@@ -797,6 +836,13 @@ class FileUploader {
     }
 
     /**
+     * @return {boolean} true while the form this uploader was initialized for is on the page
+     */
+    isAttached() {
+        return Boolean(this.fileList && this.fileList.isConnected);
+    }
+
+    /**
      * @return {boolean} whether one more file fits into the limits
      */
     canAddScreenshot() {
@@ -927,6 +973,10 @@ class FileUploader {
             return;
         }
         const {blob, timedOut} = await this.renderDomScreenshot(SPOTFIX_DOM_SCREENSHOT_TIMEOUT);
+        // The form was closed or replaced while the page was rendered: the screenshot belongs to nothing now
+        if (!manual && !this.isAttached()) {
+            return;
+        }
         if (blob) {
             await this.addScreenshotFile(blob);
             return;

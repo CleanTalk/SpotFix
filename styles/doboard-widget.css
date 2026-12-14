@@ -2431,8 +2431,17 @@ input:checked + .slider:before {
 }
 
 /* Image editor: thumbnails and "Edit" button in the file list */
-.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file_info {
+/* The content block is the flex item of the row: it must shrink, so a long name gets an ellipsis
+   instead of pushing the buttons out of the row */
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file-item-content {
+    flex: 1 1 auto;
     min-width: 0;
+}
+
+.doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file_info {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .doboard_task_widget__file-upload__file-item .doboard_task_widget__file-upload__file-name {

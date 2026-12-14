@@ -1146,12 +1146,19 @@ class CleanTalkWidgetDoboard {
                 }
 
                 // The automatic screenshot blocks the page while it renders, so it starts after the editor is loaded
+                // The form may be closed or replaced while the editor loads: then no screenshot is taken.
+                const autoScreenshotUploader = this?.fileUploader;
+                const isFormActive = () => !this?.nonRequesting && this?.fileUploader === autoScreenshotUploader &&
+                    typeof autoScreenshotUploader?.isAttached === 'function' && autoScreenshotUploader.isAttached();
                 const makeAutoScreenshot = () => {
-                    if (this?.nonRequesting || typeof this?.fileUploader?.makeScreenshot !== 'function') {
+                    if (!isFormActive()) {
                         return;
                     }
                     setTimeout(() => {
-                        this.fileUploader.makeScreenshot(false).catch((screenshotError) => {
+                        if (!isFormActive()) {
+                            return;
+                        }
+                        autoScreenshotUploader.makeScreenshot(false).catch((screenshotError) => {
                             console.error('SpotFix: Failed to capture automatic screenshot on open:', screenshotError);
                         });
                     }, 300);
