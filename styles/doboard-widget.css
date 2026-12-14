@@ -1224,6 +1224,26 @@
 
 .doboard_task_widget-create_issue {
     padding: 10px;
+    position: relative;
+}
+
+.doboard_task_widget-sending_spot-active {
+    overflow: hidden !important;
+}
+
+.doboard_task_widget-sending_spot {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+    background: rgba(255, 255, 255, 0.92);
+    color: #40484F;
+    font-size: 16px;
 }
 
 /*fileuplaod*/
