@@ -297,6 +297,7 @@ class CleanTalkWidgetDoboard {
                 this.isSubmittingTask = true;
                 submitButton.disabled = true;
                 submitButton.innerText = ksesFilter('Creating spot...');
+                this.showSendingSpotOverlay();
 
                 const techDataPromise = spotfixCollectTechData(this.getTechDataOptions()).catch((techErr) => {
                     console.error('SpotFix: Failed to collect technical data:', techErr);
@@ -401,11 +402,36 @@ class CleanTalkWidgetDoboard {
                     throw error;
                 } finally {
                     this.isSubmittingTask = false;
+                    this.hideSendingSpotOverlay();
                     submitButton.style.cursor = 'pointer';
                     this.updateCreateTaskSubmitState(this.getCreateTaskDescription(taskDescription));
                 }
             });
         }
+    }
+
+    showSendingSpotOverlay() {
+        const content = document.querySelector('.doboard_task_widget-create_issue');
+        if (!content || content.querySelector('.doboard_task_widget-sending_spot')) {
+            return;
+        }
+        const overlay = document.createElement('div');
+        overlay.className = 'doboard_task_widget-sending_spot';
+        overlay.style.top = content.scrollTop + 'px';
+        overlay.style.height = content.clientHeight + 'px';
+        overlay.innerHTML = '<div class="doboard_task_widget-spinner_for_containers"></div>' +
+            '<span>Sending your spot...</span>';
+        content.classList.add('doboard_task_widget-sending_spot-active');
+        content.appendChild(overlay);
+    }
+
+    hideSendingSpotOverlay() {
+        const content = document.querySelector('.doboard_task_widget-create_issue');
+        if (!content) {
+            return;
+        }
+        content.querySelector('.doboard_task_widget-sending_spot')?.remove();
+        content.classList.remove('doboard_task_widget-sending_spot-active');
     }
 
     getTechDataOptions() {
@@ -1354,16 +1380,27 @@ class CleanTalkWidgetDoboard {
 
             let spotsToBeHighlighted = [];
             if (tasks.length > 0) {
+                const getTime = (value) => {
+                    const time = new Date(value).getTime();
+                    return isNaN(time) ? 0 : time;
+                };
+                const getCreatedTime = (task) => task.taskCreated ? getTime(task.taskCreated) : Infinity;
+                const byCreatedDesc = (a, b) => {
+                    const aTime = getCreatedTime(a);
+                    const bTime = getCreatedTime(b);
+                    if (aTime !== bTime) return aTime < bTime ? 1 : -1;
+                    return (+b.taskId || 0) - (+a.taskId || 0);
+                };
                 const sortedTasks = tasks.sort((a, b) => {
                     const aIsHere = spotFixIsCurrentPageUrl(JSON.parse(a.taskMeta)?.pageURL) ? 1 : 0;
                     const bIsHere = spotFixIsCurrentPageUrl(JSON.parse(b.taskMeta)?.pageURL) ? 1 : 0;
-                    return bIsHere - aIsHere;
+                    return (bIsHere - aIsHere) || byCreatedDesc(a, b);
                 });
 
                 activeTasks = sortedTasks.filter(task => task.taskStatus !== 'DONE');
                 finishedTasks = sortedTasks
                     .filter(task => task.taskStatus === 'DONE')
-                    .sort((a, b) => new Date(b.taskLastUpdate) - new Date(a.taskLastUpdate));
+                    .sort((a, b) => getTime(b.taskLastUpdate) - getTime(a.taskLastUpdate));
 
                 const container = document.querySelector(".doboard_task_widget-all_issues-container");
                 if (container) {

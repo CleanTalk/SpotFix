@@ -218,7 +218,7 @@ class DescriptionEditorIframe {
                 toolbar_location: "bottom",
                 height: 188,
                 width: "100%",
-                placeholder: "Describe the issue using at least 10 characters.",
+                placeholder: "Describe the issue.",
                 content_style: \`.mce-content-body[data-mce-placeholder]:not(.mce-visualblocks)::before {
                     color: #A9B1B8 !important;}\`,
                 toolbar: "attachmentButton screenshotButton emoticons bullist numlist bold italic strikethrough underline blockquote",
