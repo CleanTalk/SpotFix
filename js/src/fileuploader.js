@@ -1,54 +1,22 @@
 const SPOTFIX_NATIVE_SCREENSHOT_SETTLE_DELAY = 300;
-const SPOTFIX_SCREENSHOT_ERROR = 'Screenshot is blocked by the site\'s security rules.';
-const SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE = 4000;
-const SPOTFIX_AUTO_SCREENSHOT_TIMEOUT = 15000;
-const SPOTFIX_FONT_URL_REGEXP = /\.(woff2?|ttf|otf|eot)([?#]|$)/i;
-
-/**
- * Cross-origin images without CORS headers (e.g. avatars on S3) are not requested: the request would fail
- * anyway and the browser logs a CORS error that can not be muted. Fonts and images with the crossorigin
- * attribute are always loaded with CORS, so they are safe.
- *
- * @param {string} url
- * @return {boolean}
- */
-function spotfixIsSafeToFetch(url) {
-    let parsed;
-    try {
-        parsed = new URL(url, document.baseURI);
-    } catch (e) {
-        return false;
-    }
-    if (parsed.protocol === 'data:' || parsed.protocol === 'blob:' || parsed.origin === window.location.origin) {
-        return true;
-    }
-    if (SPOTFIX_FONT_URL_REGEXP.test(parsed.pathname)) {
-        return true;
-    }
-    return Array.from(document.querySelectorAll('img[crossorigin]'))
-        .some((img) => img.currentSrc === parsed.href || img.src === parsed.href);
-}
-
-/**
- * @param {object} lib - domtoimage
- */
-function spotfixDomToImageSkipCrossOrigin(lib) {
-    const util = lib?.impl?.util;
-    if (!util || typeof util.getAndEncode !== 'function' || util.getAndEncode.spotfixWrapped) {
-        return;
-    }
-    const originalGetAndEncode = util.getAndEncode;
-    const wrapped = (url, ...rest) => {
-        return spotfixIsSafeToFetch(url) ? originalGetAndEncode.call(util, url, ...rest) : Promise.resolve('');
-    };
-    wrapped.spotfixWrapped = true;
-    util.getAndEncode = wrapped;
-}
+const SPOTFIX_DOM_SCREENSHOT_TIMEOUT = 8000;
+// Compression of images that do not fit into the size limit: JPEG qualities, then downscaling
+const SPOTFIX_IMAGE_JPEG_QUALITIES = [0.92, 0.85, 0.75];
+const SPOTFIX_IMAGE_DOWNSCALE_STEP = 0.75;
+const SPOTFIX_IMAGE_MIN_SIDE = 480;
+const SPOTFIX_SCREENSHOT_NOTICE_TIMEOUT = 30000;
+const SPOTFIX_SCREENSHOT_NOTICE_CLASS = 'spotfix-screenshot-notice';
+const SPOTFIX_SCREENSHOT_CORS_ERROR = 'Unable to take a screenshot due to the site\'s security settings (CORS).';
+const SPOTFIX_SCREENSHOT_TIMEOUT_ERROR = 'Unable to create a built-in screenshot: the page is too large.';
+const SPOTFIX_SCREENSHOT_TRY_NATIVE = 'Take a browser screenshot instead.';
+const SPOTFIX_NATIVE_SCREENSHOT_ERROR = 'Unable to take a browser screenshot.';
+const SPOTFIX_NATIVE_SCREENSHOT_LABEL = 'Take browser screenshot';
 
 /**
  * dom-to-image logs an error for every cross-origin stylesheet (e.g. Google Fonts) it cannot read
- * and for every resource it cannot download. The screenshot is not affected (the resource is just empty),
- * so these messages are muted while a render runs.
+ * and for every resource it cannot download or that times out. The screenshot is not affected
+ * (the resource is just empty), so these messages are muted while a render runs.
+ * The browser's own CORS errors for such resources can not be muted.
  * Renders can overlap (automatic capture and the screenshot button), so the filter is shared
  * and reference-counted: the original console.error comes back when the last render settles.
  */
@@ -66,8 +34,10 @@ const spotfixDomToImageConsoleFilter = {
             const originalConsoleError = console.error;
             this.originalConsoleError = originalConsoleError;
             this.filteredConsoleError = function(...args) {
-                if (typeof args[0] === 'string' && (args[0].startsWith('domtoimage: Error while reading CSS rules') ||
-                    args[0].startsWith('cannot fetch resource:') || args[0].startsWith('timeout of '))) {
+                if (typeof args[0] === 'string' && (
+                    args[0].startsWith('domtoimage: Error while reading CSS rules') ||
+                    args[0].startsWith('cannot fetch resource: ') ||
+                    args[0].startsWith('timeout of '))) {
                     return;
                 }
                 return originalConsoleError.apply(console, args);
@@ -92,6 +62,84 @@ const spotfixDomToImageConsoleFilter = {
         };
     },
 };
+
+/**
+ * @param {string} type - MIME type
+ * @return {string} file extension
+ */
+function spotfixImageExtension(type) {
+    return type === 'image/jpeg' ? 'jpg' : 'png';
+}
+
+/**
+ * Fits an image into the size limit. An image that fits is returned as it is. Otherwise it is
+ * re-encoded as JPEG (transparent areas become white) with lower and lower quality, then downscaled
+ * until it fits or reaches SPOTFIX_IMAGE_MIN_SIDE. If nothing fits, the smallest result is returned,
+ * so the caller shows its usual size error. Never throws: on any failure the original is returned.
+ *
+ * @param {Blob} blob - image
+ * @param {number} maxBytes
+ * @return {Promise<Blob>}
+ */
+async function spotfixFitImage(blob, maxBytes) {
+    if (!blob || blob.size <= maxBytes || maxBytes <= 0) {
+        return blob;
+    }
+    let bitmap = null;
+    const url = URL.createObjectURL(blob);
+    try {
+        bitmap = await new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('SpotFix: unable to read the image'));
+            image.src = url;
+        });
+        const width = bitmap.naturalWidth;
+        const height = bitmap.naturalHeight;
+        if (!width || !height) {
+            return blob;
+        }
+
+        const encode = (scale, quality) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+        };
+
+        let smallest = blob;
+        const keep = (result) => {
+            if (result && result.size < smallest.size) {
+                smallest = result;
+            }
+            return !!result && result.size <= maxBytes;
+        };
+
+        for (const quality of SPOTFIX_IMAGE_JPEG_QUALITIES) {
+            if (keep(await encode(1, quality))) {
+                return smallest;
+            }
+        }
+        const lastQuality = SPOTFIX_IMAGE_JPEG_QUALITIES[SPOTFIX_IMAGE_JPEG_QUALITIES.length - 1];
+        for (let scale = SPOTFIX_IMAGE_DOWNSCALE_STEP;
+            Math.min(width, height) * scale >= SPOTFIX_IMAGE_MIN_SIDE;
+            scale *= SPOTFIX_IMAGE_DOWNSCALE_STEP) {
+            if (keep(await encode(scale, lastQuality))) {
+                return smallest;
+            }
+        }
+        return smallest;
+    } catch (error) {
+        return blob;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
 
 /**
  * File uploader handler for managing file attachments with validation and upload capabilities
@@ -376,22 +424,32 @@ class FileUploader {
     }
 
     /**
-     * Replaces a file in the list with the edited image (PNG).
+     * Replaces a file in the list with the edited image (PNG, or JPEG if PNG does not fit into the limits).
      *
      * @param {string} fileId
      * @param {Blob} blob - edited PNG
      */
-    replaceFileWithImage(fileId, blob) {
-        const index = this.files.findIndex((f) => f.id === fileId);
-        if (index === -1 || !blob) {
+    async replaceFileWithImage(fileId, blob) {
+        const findOld = () => this.files.find((f) => f.id === fileId)?.file;
+        let oldFile = findOld();
+        if (!oldFile || !blob) {
             return;
         }
-        const oldFile = this.files[index].file;
-        const name = String(oldFile.name).replace(/\.[^.]+$/, '') + '.png';
-        const newFile = new File([blob], name, {type: 'image/png', lastModified: Date.now()});
+        const image = await spotfixFitImage(blob,
+            Math.min(this.maxFileSize, this.maxTotalSize - this.getTotalSize() + oldFile.size));
+
+        // The list may have changed while the image was compressed
+        oldFile = findOld();
+        if (!oldFile) {
+            return;
+        }
+        const index = this.files.findIndex((f) => f.id === fileId);
+        const name = String(oldFile.name).replace(/\.[^.]+$/, '') + '.' + spotfixImageExtension(image.type);
+        const newFile = new File([image], name, {type: image.type || 'image/png', lastModified: Date.now()});
 
         if (newFile.size > this.maxFileSize) {
-            this.showError(`File "${newFile.name}" is too large. Maximum size: ${this.formatFileSize(this.maxFileSize)}`);
+            this.showError(`File "${newFile.name}" is too large. ` +
+                `Maximum size: ${this.formatFileSize(this.maxFileSize)}`);
             return;
         }
         if (this.getTotalSize() - oldFile.size + newFile.size > this.maxTotalSize) {
@@ -571,43 +629,73 @@ class FileUploader {
     }
 
     /**
-     * Shows an error toast at the bottom of the page.
+     * Shows an error notice at the bottom of the page: a message, a close button and action buttons.
+     * Only one notice is shown at a time.
      *
      * @param {string} message
+     * @param {object} [options]
+     * @param {Array<object>} [options.actions] - buttons: {label: string, primary: boolean, onClick: Function}
+     * @return {HTMLElement}
      */
-    showErrorNotification(message) {
-        const toast = document.createElement('div');
-        toast.textContent = message;
+    showScreenshotNotice(message, options = {}) {
+        const {actions = []} = options;
+        const cls = SPOTFIX_SCREENSHOT_NOTICE_CLASS;
+        document.querySelectorAll('.' + cls).forEach((el) => el.remove());
 
-        Object.assign(toast.style, {
-            position: 'fixed',
-            bottom: '30px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            backgroundColor: '#ff4d4f',
-            color: '#ffffff',
-            padding: '12px 24px',
-            borderRadius: '8px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-            zIndex: '999999',
-            fontFamily: 'sans-serif',
-            fontSize: '14px',
-            transition: 'opacity 0.3s ease, bottom 0.3s ease',
-            opacity: '0',
+        const notice = document.createElement('div');
+        notice.className = `${cls} ${cls}--error`;
+        notice.setAttribute('role', 'alert');
+        // Keep the page and the widget from reacting to clicks inside the notice
+        ['mousedown', 'mouseup', 'click', 'dblclick'].forEach((eventType) => {
+            notice.addEventListener(eventType, (event) => event.stopPropagation());
         });
 
-        document.body.appendChild(toast);
+        let timer = null;
+        const hide = () => {
+            clearTimeout(timer);
+            notice.remove();
+        };
 
-        requestAnimationFrame(() => {
-            toast.style.opacity = '1';
-            toast.style.bottom = '40px';
-        });
+        const text = document.createElement('div');
+        text.className = `${cls}__text`;
+        text.textContent = message;
 
-        setTimeout(() => {
-            toast.style.opacity = '0';
-            toast.style.bottom = '30px';
-            setTimeout(() => toast.remove(), 300);
-        }, 3000);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = `${cls}__close`;
+        close.title = 'Close';
+        close.setAttribute('aria-label', 'Close');
+        close.textContent = '×';
+        close.addEventListener('click', hide);
+
+        notice.appendChild(text);
+        notice.appendChild(close);
+
+        if (actions.length) {
+            const buttons = document.createElement('div');
+            buttons.className = `${cls}__actions`;
+            actions.forEach((action) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = `${cls}__btn` + (action.primary ? ` ${cls}__btn--primary` : '');
+                button.textContent = action.label;
+                button.addEventListener('click', () => {
+                    hide();
+                    action.onClick();
+                });
+                buttons.appendChild(button);
+            });
+            notice.appendChild(buttons);
+        }
+
+        document.body.appendChild(notice);
+        requestAnimationFrame(() => notice.classList.add(`${cls}--visible`));
+
+        timer = setTimeout(() => {
+            notice.classList.remove(`${cls}--visible`);
+            setTimeout(() => notice.remove(), 300);
+        }, SPOTFIX_SCREENSHOT_NOTICE_TIMEOUT);
+        return notice;
     }
 
     /**
@@ -631,7 +719,7 @@ class FileUploader {
     async captureNativeScreenshot() {
         // Hide the widget before the stream starts, so it never gets into the frame.
         const hidden = [];
-        document.querySelectorAll('.doboard_task_widget').forEach((el) => {
+        document.querySelectorAll(`.doboard_task_widget, .${SPOTFIX_SCREENSHOT_NOTICE_CLASS}`).forEach((el) => {
             hidden.push([el, el.style.getPropertyValue('visibility'), el.style.getPropertyPriority('visibility')]);
             el.style.setProperty('visibility', 'hidden', 'important');
         });
@@ -686,32 +774,56 @@ class FileUploader {
     }
 
     /**
-     * @return {Promise<boolean>}
+     * Takes a browser screenshot. Must be called right from a click.
+     * If the user cancels the browser dialog, nothing is shown.
      */
     async makeNativeScreenshot() {
-        if (!this.canCaptureNatively() || (navigator.userActivation && !navigator.userActivation.isActive)) {
-            return false;
+        if (!this.canCaptureNatively() || !this.canAddScreenshot()) {
+            return;
         }
+        let blob;
         try {
-            const blob = await this.captureNativeScreenshot();
-            this.addScreenshotFile(blob);
-            return true;
+            blob = await this.captureNativeScreenshot();
         } catch (error) {
+            // The user closed the dialog. The same error comes when the site forbids capture, that one is shown.
+            const cancelled = (error?.name === 'NotAllowedError' && !/polic/i.test(error.message || '')) ||
+                error?.name === 'AbortError';
+            if (!cancelled) {
+                this.showScreenshotNotice(SPOTFIX_NATIVE_SCREENSHOT_ERROR);
+            }
+            return;
+        }
+        await this.addScreenshotFile(blob);
+    }
+
+    /**
+     * @return {boolean} whether one more file fits into the limits
+     */
+    canAddScreenshot() {
+        if (!this.files || !Array.isArray(this.files) || this.files.length >= this.maxFiles) {
+            console.log('SpotFix: File count limit reached.');
             return false;
         }
+        if (typeof this.getTotalSize === 'function' && this.getTotalSize() >= this.maxTotalSize) {
+            console.log('SpotFix: Size limit reached.');
+            return false;
+        }
+        return true;
     }
 
     /**
      * @param {Blob} blob - PNG image
      */
-    addScreenshotFile(blob) {
+    async addScreenshotFile(blob) {
         if (!blob) {
             return;
         }
+        // Compressed only if it does not fit, otherwise validateFile shows the size error
+        const image = await spotfixFitImage(blob, Math.min(this.maxFileSize, this.maxTotalSize - this.getTotalSize()));
         const now = new Date();
         const fileName = `Screenshot_${now.getHours()}-${now.getMinutes()}_${now.getDate()}_` +
-            `${now.getMonth() + 1}_${now.getFullYear()}.png`;
-        const file = new File([blob], fileName, {type: 'image/png', lastModified: Date.now()});
+            `${now.getMonth() + 1}_${now.getFullYear()}.${spotfixImageExtension(image.type)}`;
+        const file = new File([image], fileName, {type: image.type || 'image/png', lastModified: Date.now()});
 
         if (typeof this.validateFile === 'function' && this.validateFile(file)) {
             if (this.uploaderWrapper?.style) this.uploaderWrapper.style.display = 'block';
@@ -721,86 +833,115 @@ class FileUploader {
     }
 
     /**
-     * @param {boolean} showError - show a notification if the screenshot fails
-     * @param {boolean} tryNative - if the usual screenshot fails, take a real one via getDisplayMedia
-     *                              (the browser asks the user for permission). Only for the screenshot button:
-     *                              the automatic screenshot passes showError = false and uses the usual way only.
+     * Nodes that dom-to-image does not copy: SpotFix's own UI and iframes.
+     * The whole page is copied, as on master: cutting off what is off the screen lost fixed elements
+     * placed in containers below the screen (portals, modal roots) and shifted flex layouts.
+     *
+     * @param {Node} node
+     * @return {boolean}
      */
-    async makeScreenshot(showError = true, tryNative = showError) {
-        if (!this.files || !Array.isArray(this.files) || this.files.length >= this.maxFiles) {
-            console.log('SpotFix: File count limit reached.');
-            return;
+    isSkippedInScreenshot(node) {
+        if (node.classList && (node.classList.contains('doboard_task_widget') ||
+            node.classList.contains(SPOTFIX_SCREENSHOT_NOTICE_CLASS) ||
+            node.classList.contains('spotfix-image-editor'))) {
+            return true;
+        }
+        return node.tagName === 'NOSCRIPT' || node.tagName === 'IFRAME';
+    }
+
+    /**
+     * Renders the visible part of the page with dom-to-image.
+     * The page is copied in promise callbacks, so a timer can not fire until the copying ends. That is why
+     * the time limit is checked by the clock at every copied node and after the downloads (onclone):
+     * once it is over, the render throws there and stops.
+     *
+     * @param {number} timeout - ms
+     * @return {Promise<object>} {blob: Blob|null, timedOut: boolean}
+     */
+    async renderDomScreenshot(timeout) {
+        const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
+        if (!domtoimageLib) {
+            return {blob: null, timedOut: false};
         }
 
-        if (typeof this.getTotalSize === 'function' && this.getTotalSize() >= this.maxTotalSize) {
-            console.log('SpotFix: Size limit reached.');
-            return;
-        }
-
-        let blob = null;
+        const deadline = performance.now() + timeout;
+        let timedOut = false;
+        const checkTimeout = () => {
+            if (timedOut || performance.now() > deadline) {
+                timedOut = true;
+                throw new Error('SpotFix: screenshot render timeout');
+            }
+        };
 
         let bgColor = window.getComputedStyle(document.body).backgroundColor;
         if (bgColor === 'rgba(0, 0, 0, 0)' || bgColor === 'transparent') bgColor = '#ffffff';
 
-        const domtoimageLib = typeof domtoimage !== 'undefined' ? domtoimage : window.domtoimage;
-
-        if (domtoimageLib) {
-            spotfixDomToImageSkipCrossOrigin(domtoimageLib);
-            const releaseConsoleFilter = spotfixDomToImageConsoleFilter.acquire();
-            let renderStarted = false;
-
-            // The render blocks the page, so a timer can not stop it in time. dom-to-image calls the filter
-            // for every node: past the deadline the filter throws and the render stops.
-            // The button has a short limit: the browser opens the native dialog only ~5 s after the click.
-            const deadline = Date.now() +
-                (tryNative ? SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE : SPOTFIX_AUTO_SCREENSHOT_TIMEOUT);
-
-            try {
-                const renderPromise = spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
-                    bgcolor: bgColor,
-                    width: window.innerWidth,
-                    height: window.innerHeight,
-                    style: {
-                        transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)`,
-                        backgroundColor: bgColor
-                    },
-                    filter: (node) => {
-                        if (Date.now() > deadline) {
-                            throw new Error('SpotFix: screenshot render timeout');
-                        }
-                        if (node.classList && node.classList.contains('doboard_task_widget')) return false;
-                        if (node.tagName === 'NOSCRIPT' || node.tagName === 'IFRAME') return false;
-                        return true;
-                    }
-                }));
-                // The render may outlive the timeout below, so the filter is released only when it really ends.
-                renderStarted = true;
-                Promise.resolve(renderPromise).then(releaseConsoleFilter, releaseConsoleFilter);
-
-                if (tryNative) {
-                    const timeoutPromise = new Promise((resolve) => {
-                        setTimeout(() => resolve(null), SPOTFIX_SCREENSHOT_TIMEOUT_BEFORE_NATIVE);
-                    });
-                    blob = await Promise.race([renderPromise, timeoutPromise]);
-                } else {
-                    blob = await renderPromise;
-                }
-            } catch (error) {
-                // The render failed before it started: nothing else will release the filter
-                if (!renderStarted) releaseConsoleFilter();
-                blob = null;
-            }
+        const releaseConsoleFilter = spotfixDomToImageConsoleFilter.acquire();
+        let render;
+        try {
+            render = Promise.resolve(spotfixTechRunIgnored(() => domtoimageLib.toBlob(document.documentElement, {
+                bgcolor: bgColor,
+                width: window.innerWidth,
+                height: window.innerHeight,
+                style: {
+                    transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)`,
+                    backgroundColor: bgColor,
+                },
+                httpTimeout: timeout,
+                onclone: checkTimeout,
+                filter: (node) => {
+                    checkTimeout();
+                    return !this.isSkippedInScreenshot(node);
+                },
+            })));
+        } catch (error) {
+            render = Promise.reject(error);
         }
+        // The filter is released only when the render really ends, even if it outlives the limit
+        const result = render.then((blob) => (blob && blob.size >= 100 ? blob : null), () => null);
+        result.then(releaseConsoleFilter);
 
-        if (blob && blob.size >= 100) {
-            this.addScreenshotFile(blob);
+        let timer = null;
+        const limit = new Promise((resolve) => {
+            timer = setTimeout(() => {
+                timedOut = true; // stops the render at its next check
+                resolve(null);
+            }, timeout);
+        });
+        const blob = await Promise.race([result, limit]);
+        clearTimeout(timer);
+
+        return blob ? {blob, timedOut: false} : {blob: null, timedOut};
+    }
+
+    /**
+     * Takes a screenshot with dom-to-image. The render is stopped after SPOTFIX_DOM_SCREENSHOT_TIMEOUT,
+     * so the page never hangs longer than that.
+     *
+     * @param {boolean} manual - true for the screenshot button: if the render fails or runs out of time,
+     *                           an error is shown with a button for a browser screenshot (where the browser
+     *                           has one). The automatic screenshot (false) shows nothing then.
+     */
+    async makeScreenshot(manual = true) {
+        if (!this.canAddScreenshot()) {
             return;
         }
-        if (tryNative && await this.makeNativeScreenshot()) {
+        const {blob, timedOut} = await this.renderDomScreenshot(SPOTFIX_DOM_SCREENSHOT_TIMEOUT);
+        if (blob) {
+            await this.addScreenshotFile(blob);
             return;
         }
-        if (showError) {
-            this.showErrorNotification(SPOTFIX_SCREENSHOT_ERROR);
+        if (!manual) {
+            return;
         }
+        const canCaptureNatively = this.canCaptureNatively();
+        let message = timedOut ? SPOTFIX_SCREENSHOT_TIMEOUT_ERROR : SPOTFIX_SCREENSHOT_CORS_ERROR;
+        if (canCaptureNatively) {
+            message += ' ' + SPOTFIX_SCREENSHOT_TRY_NATIVE;
+        }
+        const actions = canCaptureNatively ?
+            [{label: SPOTFIX_NATIVE_SCREENSHOT_LABEL, primary: true, onClick: () => this.makeNativeScreenshot()}] :
+            [];
+        this.showScreenshotNotice(message, {actions});
     }
 }

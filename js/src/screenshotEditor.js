@@ -152,6 +152,8 @@ class SpotFixImageEditor {
         this.setColor(this.color);
         this.updateUndo();
 
+        // Focus returns here when the editor closes
+        this.previousFocus = document.activeElement;
         document.body.appendChild(root);
         root.focus();
     }
@@ -347,7 +349,7 @@ class SpotFixImageEditor {
         input.style.color = this.color;
         input.addEventListener('keydown', (keyEvent) => {
             keyEvent.stopPropagation();
-            if (keyEvent.key === 'Enter') {
+            if (keyEvent.key === 'Enter' || keyEvent.key === 'Tab') {
                 keyEvent.preventDefault();
                 this.commitText();
             } else if (keyEvent.key === 'Escape') {
@@ -390,8 +392,13 @@ class SpotFixImageEditor {
             return;
         }
         const input = this.textInput;
+        const hadFocus = document.activeElement === input;
         this.textInput = null;
         input.remove();
+        // Otherwise focus falls to the page and Escape / Ctrl+Z stop working
+        if (hadFocus && this.root) {
+            this.root.focus();
+        }
     }
 
     /**
@@ -400,12 +407,37 @@ class SpotFixImageEditor {
      * @param {KeyboardEvent} event
      */
     handleKeydown(event) {
-        if (event.key === 'Escape') {
+        if (event.key === 'Tab') {
+            this.trapFocus(event);
+        } else if (event.key === 'Escape') {
             event.preventDefault();
             this.close();
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
             event.preventDefault();
             this.undo();
+        }
+    }
+
+    /**
+     * Keeps Tab focus inside the editor: from the last button to the first and back.
+     *
+     * @param {KeyboardEvent} event
+     */
+    trapFocus(event) {
+        const focusable = Array.from(this.root.querySelectorAll('button:not([disabled])'));
+        if (!focusable.length) {
+            event.preventDefault();
+            return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || !focusable.includes(active))) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && (active === last || !focusable.includes(active))) {
+            event.preventDefault();
+            first.focus();
         }
     }
 
@@ -515,10 +547,11 @@ class SpotFixImageEditor {
      * @param {boolean} isDraft - also draw a frame, so the user sees the area while dragging
      */
     drawBlur({x1, y1, x2, y2}, isDraft) {
+        // Round outwards, so no edge row or column of the selection stays sharp
         const x = Math.floor(Math.min(x1, x2));
         const y = Math.floor(Math.min(y1, y2));
-        const w = Math.ceil(Math.abs(x2 - x1));
-        const h = Math.ceil(Math.abs(y2 - y1));
+        const w = Math.ceil(Math.max(x1, x2)) - x;
+        const h = Math.ceil(Math.max(y1, y2)) - y;
         if (w < 1 || h < 1) {
             return;
         }
@@ -537,6 +570,8 @@ class SpotFixImageEditor {
         const ctx = this.ctx;
         ctx.save();
         ctx.imageSmoothingEnabled = false;
+        // Transparent images: without clearing, the original would show through semi-transparent blocks
+        ctx.clearRect(x, y, w, h);
         ctx.drawImage(small, 0, 0, smallW, smallH, x, y, w, h);
         if (isDraft) {
             ctx.setLineDash([this.lineWidth * 2, this.lineWidth * 2]);
@@ -590,6 +625,11 @@ class SpotFixImageEditor {
         }
         if (SpotFixImageEditor.current === this) {
             SpotFixImageEditor.current = null;
+        }
+        const previousFocus = this.previousFocus;
+        this.previousFocus = null;
+        if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+            previousFocus.focus();
         }
     }
 }
