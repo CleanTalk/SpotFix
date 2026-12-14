@@ -1145,15 +1145,24 @@ class CleanTalkWidgetDoboard {
                     }
                 }
 
-                if (!this?.nonRequesting && this?.fileUploader?.makeScreenshot && typeof this?.fileUploader?.makeScreenshot === 'function') {
-
+                // The automatic screenshot blocks the page while it renders, so it starts after the editor is loaded
+                // The form may be closed or replaced while the editor loads: then no screenshot is taken.
+                const autoScreenshotUploader = this?.fileUploader;
+                const isFormActive = () => !this?.nonRequesting && this?.fileUploader === autoScreenshotUploader &&
+                    typeof autoScreenshotUploader?.isAttached === 'function' && autoScreenshotUploader.isAttached();
+                const makeAutoScreenshot = () => {
+                    if (!isFormActive()) {
+                        return;
+                    }
                     setTimeout(() => {
-                        this.fileUploader.makeScreenshot(false).catch((screenshotError) => {
+                        if (!isFormActive()) {
+                            return;
+                        }
+                        autoScreenshotUploader.makeScreenshot(false).catch((screenshotError) => {
                             console.error('SpotFix: Failed to capture automatic screenshot on open:', screenshotError);
                         });
                     }, 300);
-
-                }
+                };
 
                 const savedDescription = spotfixStorage.getItem('spotfix-description-ls') || '';
                 const fileUploaderDesc = this.fileUploader;
@@ -1185,7 +1194,7 @@ class CleanTalkWidgetDoboard {
                         },
                     }).catch(function(error) {
                         console.error('Failed to create description editor:', error);
-                    });
+                    }).then(makeAutoScreenshot);
                 }
 
                 const spotfix_license_status = spotfixStorage.getItem('spotfix_license_status');

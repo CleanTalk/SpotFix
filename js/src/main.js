@@ -386,7 +386,9 @@ function spotFixIsInsideWidget(node) {
     if (!node) return false;
     let el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     while (el) {
-        if (el.classList && el.classList.contains('doboard_task_widget')) {
+        if (el.classList && (el.classList.contains('doboard_task_widget') ||
+            el.classList.contains('spotfix-image-editor') ||
+            el.classList.contains('spotfix-screenshot-notice'))) {
             return true;
         }
         el = el.parentElement;
